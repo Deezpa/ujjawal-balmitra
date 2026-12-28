@@ -124,6 +124,21 @@
       if (typeof p.className === 'undefined') { p.className = ''; changed = true; }
       if (typeof p.school === 'undefined') { p.school = ''; changed = true; }
       if (typeof p.dob === 'undefined') { p.dob = ''; changed = true; }
+      /* कड़ा नियम: कोई भी पहचान-दस्तावेज़ डेटा (राष्ट्रीय ID नंबर, दस्तावेज़ चित्र/स्कैन)
+         कहीं संग्रहित नहीं होना चाहिए — किसी पुराने रिकॉर्ड में हो तो अपने आप मिटा दें */
+      Object.keys(p).forEach(function (k) {
+        if (/^a+d?h?a+r$/i.test(k) ||
+            /^(id|identity)_?(number|proof|image|doc|card|scan)$/i.test(k) ||
+            /^document_?(image|scan|copy)$/i.test(k)) {
+          delete p[k];
+          changed = true;
+        }
+      });
+      /* पहचान स्वीकृति रिकॉर्ड — केवल सत्यापन/स्वीकृति स्थिति, दस्तावेज़ डेटा नहीं */
+      if (!p.identity) {
+        p.identity = { status: 'pending', stage: 'none', history: [] };
+        changed = true;
+      }
       /* गतिविधि रिकॉर्ड: पुराने true मान को समय-मुहर में बदलें (मास्टर डैशबोर्ड के लिए) */
       if (p.progress) {
         Object.keys(p.progress).forEach(function (mid) {
@@ -679,18 +694,25 @@
     return calcAge(p ? p.dob : null);
   }
 
-  /* आधार नंबर — सूची/रिपोर्ट के लिए छिपा (masked) रूप */
-  function maskAadhaar(a) {
-    var d = String(a || '').replace(/\D/g, '');
-    if (!d) return '—';
-    if (d.length < 12) return 'XXXX XXXX ' + d.slice(-4);
-    return 'XXXX XXXX ' + d.slice(-4);
+  /* पहचान स्वीकृति (Identity Approval) — स्थिति सहायक
+     नोट: पहचान दस्तावेज़ का कोई नंबर/चित्र कहीं संग्रहित नहीं होता —
+     शिक्षक केवल भौतिक जाँच की पुष्टि दर्ज करता है। */
+  function identityOf(p) {
+    return (p && p.identity) ? p.identity : { status: 'pending', stage: 'none', history: [] };
   }
 
-  function formatAadhaar(a) {
-    var d = String(a || '').replace(/\D/g, '');
-    if (!d) return '';
-    return d.replace(/(\d{4})(?=\d)/g, '$1 ').trim();
+  function identityStatus(p) {
+    var idn = identityOf(p);
+    if (idn.status === 'approved') {
+      return { key: 'approved', label: 'Approved', hindi: 'स्वीकृत', tick: true };
+    }
+    if (idn.status === 'not_approved') {
+      return { key: 'not_approved', label: 'Not Approved', hindi: 'अस्वीकृत', tick: false };
+    }
+    if (idn.stage === 'verified') {
+      return { key: 'pending_approval', label: 'Pending Approval', hindi: 'स्वीकृति बाकी', tick: false };
+    }
+    return { key: 'pending_verification', label: 'Pending Verification', hindi: 'सत्यापन बाकी', tick: false };
   }
 
   function avatarHtml(p, size) {
@@ -969,6 +991,41 @@
         });
       }
     };
+  }
+
+  /* प्रमाणपत्र — पहचान स्वीकृति से अलग; मास्टर सेटिंग से अनिवार्य किया जा सकता है */
+  function certificateHtml(p) {
+    var needsApproval = !!(data.settings && data.settings.requireApprovalForCertificate);
+    var approved = identityStatus(p).key === 'approved';
+    if (needsApproval && !approved) {
+      return '<div class="card empty-state">' +
+        '<div class="empty-icon">' + IC('lock') + '</div>' +
+        '<p class="muted"><strong>प्रमाणपत्र के लिए पहचान स्वीकृति आवश्यक है।</strong><br>' +
+        'आपकी प्रोफ़ाइल की स्थिति: <strong>' + esc(identityStatus(p).label) + '</strong><br>' +
+        'केंद्र व्यवस्थापक से पहचान स्वीकृति के बाद प्रमाणपत्र मिलेगा।</p>' +
+        '</div>';
+    }
+    return '<div class="card certificate-card" id="certificateBox">' +
+      '<div class="cert-inner">' +
+        '<div class="cert-logo"><img src="assets/logo.png" alt="Ujjawal बालमित्र"></div>' +
+        '<h3>प्रमाणपत्र (Certificate of Completion)</h3>' +
+        '<p class="muted">यह प्रमाणित किया जाता है कि</p>' +
+        '<h2 class="cert-name">' + esc(p.name) + '</h2>' +
+        '<p class="muted">' + esc(classLabel(p.className) || '') + (p.school ? ' · ' + esc(p.school) : '') + '</p>' +
+        '<p>ने <strong>Ujjawal बालमित्र</strong> के डिजिटल सीखने के अध्याय पूरे किए हैं।</p>' +
+        '<div class="cert-row">' +
+          C.modules.map(function (m) {
+            var done = p.progress && p.progress[m.id] && p.progress[m.id].completed;
+            return '<span class="chip ' + (done ? 'on' : 'off') + '">' + esc(m.title) + (done ? ' ✓' : '') + '</span>';
+          }).join('') +
+        '</div>' +
+        '<p class="small muted">जारी दिनांक: ' + esc(new Date().toLocaleDateString('hi-IN')) +
+          ' · स्थिति: ' + esc(identityStatus(p).label) + '</p>' +
+      '</div>' +
+      '<div class="row-actions" style="justify-content:center">' +
+        '<button class="btn btn-primary big" id="certPrint">' + IC('save') + ' प्रमाणपत्र प्रिंट करें</button>' +
+      '</div>' +
+    '</div>';
   }
 
   function ageBoxHtml(p) {
@@ -1265,11 +1322,17 @@
       (activities.length
         ? '<ul class="point-list card">' + activities.join('') + '</ul>'
         : '<div class="card empty-state"><p class="muted">अभी कोई गतिविधि पूरी नहीं हुई। पहला अध्याय शुरू करो!</p></div>') +
+
+      '<h3 class="section-title">प्रमाणपत्र (Certificate)</h3>' +
+      certificateHtml(p) +
+
       '<div class="row-actions">' +
         '<button class="btn btn-ghost" data-go="#/home">' + IC('home') + ' होम</button>' +
         '<button class="btn btn-primary" data-go="#/learn">सीखना जारी रखें</button>' +
       '</div>';
     bindGo();
+    var certBtn = $('certPrint');
+    if (certBtn) certBtn.onclick = function () { window.print(); };
   }
 
   /* ================= स्क्रीन: मदद / गोपनीयता ================= */
@@ -1394,8 +1457,8 @@
     todayISO: todayISO,
     photoAllowed: photoAllowed,
     consentOf: consentOf,
-    maskAadhaar: maskAadhaar,
-    formatAadhaar: formatAadhaar,
+    identityOf: identityOf,
+    identityStatus: identityStatus,
     classList: classList,
     classLabel: classLabel,
     RELATIONSHIPS: RELATIONSHIPS,

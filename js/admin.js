@@ -37,6 +37,89 @@
     return !!(p.name && p.dream);
   }
 
+  /* ============ पहचान स्वीकृति (Identity Approval Workflow) ============
+     महत्वपूर्ण: शिक्षक केवल भौतिक जाँच की पुष्टि दर्ज करता है (दस्तावेज़ का
+     कोई नंबर/चित्र यहाँ कभी नहीं आता)। अंतिम स्वीकृति केवल केंद्र व्यवस्थापक देता है। */
+  function identityChip(p, size) {
+    var s = global.App.identityStatus(p);
+    var icon = s.tick ? '<span class="tick-ok tiny-tick">' + IC('check') + '</span>' : '';
+    if (s.key === 'approved') {
+      return '<span class="chip id-approved">' + icon + 'Approved</span>';
+    }
+    if (s.key === 'not_approved') {
+      return '<span class="chip off">Not Approved</span>';
+    }
+    return '<span class="chip id-pending">' + s.label + '</span>';
+  }
+
+  function ensureIdentity(p) {
+    if (!p.identity) p.identity = { status: 'pending', stage: 'none', history: [] };
+    if (!p.identity.history) p.identity.history = [];
+    return p.identity;
+  }
+
+  function pushIdentityHistory(p, action, reason, role, by) {
+    var A = global.App;
+    var idn = ensureIdentity(p);
+    var r = role;
+    if (!r) {
+      r = A.state.masterLoggedIn ? 'Master Administrator'
+        : (A.state.adminLoggedIn ? 'Centre Administrator'
+        : (A.state.teacherId ? 'Teacher' : 'Centre Administrator'));
+    }
+    var who = by;
+    if (!who) {
+      if (r === 'Teacher') who = A.state.teacherName || 'शिक्षक';
+      else if (r === 'Master Administrator') who = A.masterName();
+      else who = A.state.adminName || 'केंद्र व्यवस्थापक';
+    }
+    idn.history.push({
+      at: Date.now(),
+      by: who,
+      role: r,
+      action: action,
+      reason: reason || ''
+    });
+    p.updatedAt = Date.now();
+  }
+
+  /* शिक्षक: भौतिक दस्तावेज़ जाँच की पुष्टि भेजता है (कोई दस्तावेज़ डेटा नहीं) */
+  function submitVerification(p, note) {
+    var idn = ensureIdentity(p);
+    idn.stage = 'verified';
+    idn.verificationStatus = 'verified';
+    idn.verifiedBy = global.App.state.teacherId || '';
+    idn.verifiedByName = global.App.state.teacherName || '';
+    idn.verifiedAt = Date.now();
+    idn.verificationNote = note || 'पहचान दस्तावेज़ भौतिक रूप से जाँचा गया';
+    pushIdentityHistory(p, 'verification_submitted', idn.verificationNote, 'Teacher');
+    return global.App.saveProfiles();
+  }
+
+  /* केंद्र व्यवस्थापक: स्वीकृत / अस्वीकृत */
+  function decideIdentity(p, decision, reason, roleLabel) {
+    var idn = ensureIdentity(p);
+    idn.status = decision;
+    idn.decision = decision;
+    idn.reviewedBy = global.App.state.adminName || 'केंद्र व्यवस्थापक';
+    idn.reviewedAt = Date.now();
+    idn.reason = reason || '';
+    pushIdentityHistory(p, decision === 'approved' ? 'approved' : 'not_approved', reason, roleLabel || 'Centre Administrator');
+    return global.App.saveProfiles();
+  }
+
+  /* मास्टर व्यवस्थापक: निर्णय बदल सकती हैं / रद्द कर सकती हैं (कारण सहित) */
+  function overrideIdentity(p, decision, reason) {
+    var idn = ensureIdentity(p);
+    idn.status = decision;
+    idn.decision = decision;
+    idn.reviewedBy = global.App.masterName();
+    idn.reviewedAt = Date.now();
+    idn.reason = reason || '';
+    pushIdentityHistory(p, 'master_override_' + decision, reason, 'Master Administrator', global.App.masterName());
+    return global.App.saveProfiles();
+  }
+
   /* ---------------- CSV ---------------- */
   function csvCell(v) {
     var s = String(v == null ? '' : v);
@@ -275,8 +358,12 @@
         '<td>' + done + ' / ' + acts.length + '</td>' +
         '<td>' + Object.keys(p.milestones || {}).length + '</td>' +
         '<td>' + sessions.length + '</td>' +
+        '<td>' + identityChip(p) + '</td>' +
         '<td class="row-actions tight">' +
           '<button class="btn btn-outline small-btn" data-session="' + esc(p.id) + '">सत्र दर्ज करें</button>' +
+          (A.identityStatus(p).key === 'pending_verification'
+            ? '<button class="btn btn-green small-btn" data-verify="' + esc(p.id) + '">पहचान सत्यापन भेजें</button>'
+            : '') +
         '</td>' +
       '</tr>';
     }).join('');
@@ -321,7 +408,7 @@
       '<h3 class="section-title">मेरे बच्चे और प्रगति</h3>' +
       '<div class="card table-card">' +
         (mine.length
-          ? '<table class="records"><thead><tr><th></th><th>नाम</th><th>उम्र</th><th>गतिविधियाँ</th><th>माइलस्टोन</th><th>सत्र</th><th>कार्य</th></tr></thead><tbody>' + childRows + '</tbody></table>'
+          ? '<table class="records"><thead><tr><th></th><th>नाम</th><th>उम्र</th><th>गतिविधियाँ</th><th>माइलस्टोन</th><th>सत्र</th><th>पहचान स्थिति</th><th>कार्य</th></tr></thead><tbody>' + childRows + '</tbody></table>'
           : '<p class="muted">अभी आपको कोई बच्चा असाइन नहीं है। मास्टर व्यवस्थापक बच्चे असाइन करेंगी।</p>') +
       '</div>' +
 
@@ -368,6 +455,37 @@
           A.saveSessions().then(function () {
             A.closeModal();
             A.toast('सत्र दर्ज हो गया।');
+            renderTeacherPanel();
+          });
+        };
+      };
+    });
+
+    /* शिक्षक: भौतिक दस्तावेज़ जाँच की पुष्टि भेजें (अंतिम स्वीकृति शिक्षक नहीं दे सकते) */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-verify]'), function (n) {
+      n.onclick = function () {
+        var childId = n.getAttribute('data-verify');
+        var child = A.getProfile(childId);
+        A.openModal(
+          '<h3>पहचान सत्यापन भेजें (Verification)</h3>' +
+          '<p class="muted">बच्चा: <strong>' + esc(child ? child.name : '') + '</strong></p>' +
+          '<p class="note">कृपया बच्चे की पहचान का उपयुक्त दस्तावेज़ <strong>भौतिक रूप से जाँचें</strong>। ' +
+            'दस्तावेज़ का <strong>कोई नंबर, फ़ोटो या कॉपी यहाँ दर्ज/संग्रहित नहीं होती</strong> — ' +
+            'केवल जाँच की पुष्टि दर्ज होती है। अंतिम स्वीकृति केंद्र व्यवस्थापक देंगे।</p>' +
+          '<label class="check-row mandatory"><input type="checkbox" id="vfConfirm">' +
+            '<span>मैंने बच्चे की पहचान का दस्तावेज़ भौतिक रूप से देखा और जाँचा है। <span class="req">*</span></span></label>' +
+          '<label class="field-label">टिप्पणी (वैकल्पिक)</label>' +
+          '<input class="field" id="vfNote" placeholder="जैसे: स्कूल ID कार्ड देखा">' +
+          '<div class="modal-actions">' +
+            '<button class="btn btn-ghost" id="vfCancel">रद्द करें</button>' +
+            '<button class="btn btn-primary" id="vfSend">सत्यापन भेजें</button>' +
+          '</div>');
+        el('vfCancel').onclick = A.closeModal;
+        el('vfSend').onclick = function () {
+          if (!el('vfConfirm').checked) return A.toast('कृपया जाँच की पुष्टि चेकबॉक्स चुनें।', 'err');
+          submitVerification(child, el('vfNote').value.trim() || 'पहचान दस्तावेज़ भौतिक रूप से जाँचा गया').then(function () {
+            A.closeModal();
+            A.toast('सत्यापन केंद्र व्यवस्थापक को भेज दिया गया। स्थिति: Pending Approval');
             renderTeacherPanel();
           });
         };
@@ -509,6 +627,40 @@
     });
     events.sort(function (a, b) { return b.ts - a.ts; });
     return events;
+  }
+
+  /* पहचान स्वीकृति — सभी केंद्र (स्थानीय + आयातित लैब डेटा) */
+  function approvalAcrossCentresHtml(localProfiles) {
+    var A = global.App;
+    var rows = [];
+    localProfiles.forEach(function (p) {
+      rows.push({ centre: (A.data.settings && A.data.settings.labName) || 'यह डिवाइस', name: p.name, ref: 'local:' + p.id, p: p });
+    });
+    (A.data.labs || []).forEach(function (lab) {
+      (lab.profiles || []).forEach(function (p) {
+        rows.push({ centre: lab.name, name: p.name, ref: 'lab:' + lab.id + ':' + (p.id || p.name), p: p });
+      });
+    });
+    if (!rows.length) {
+      return '<div class="card"><p class="muted">अभी कोई रिकॉर्ड नहीं।</p></div>';
+    }
+    var body = rows.map(function (r) {
+      var idn = A.identityOf(r.p);
+      return '<tr>' +
+        '<td>' + esc(r.centre) + '</td>' +
+        '<td><strong>' + esc(r.name) + '</strong></td>' +
+        '<td>' + identityChip(r.p) + '</td>' +
+        '<td><span class="small">' + esc(idn.verifiedByName || '—') + (idn.verifiedAt ? ' · ' + esc(A.formatDate(idn.verifiedAt)) : '') + '</span></td>' +
+        '<td><span class="small">' + esc(idn.reviewedBy || '—') + (idn.reviewedAt ? ' · ' + esc(A.formatDate(idn.reviewedAt)) : '') + '</span></td>' +
+        '<td class="row-actions tight">' +
+          '<button class="btn btn-outline small-btn" data-ovr="' + esc(r.ref) + '">बदलें/रद्द करें</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+    return '<div class="card table-card"><table class="records"><thead><tr>' +
+      '<th>केंद्र (Centre)</th><th>बच्चा</th><th>स्थिति</th><th>शिक्षक सत्यापन</th><th>निर्णय</th><th>कार्य (Master)</th>' +
+      '</tr></thead><tbody>' + body + '</tbody></table>' +
+      '<p class="small muted">मास्टर व्यवस्थापक सभी केंद्रों के सत्यापन/स्वीकृति इतिहास देख और निर्णय बदल/रद्द कर सकती हैं — हर बदलाव कारण सहित इतिहास में दर्ज होता है।</p></div>';
   }
 
   function renderMaster() {
@@ -696,6 +848,18 @@
           : '<p class="muted">अभी कोई शिक्षक प्रोफ़ाइल नहीं बनी। "शिक्षक प्रोफ़ाइल" टैब से बनाएँ।</p>') +
       '</div>' +
 
+      '<h3 class="section-title">पहचान स्वीकृति — सभी केंद्र (Identity Approval Across Centres)</h3>' +
+      approvalAcrossCentresHtml(profiles) +
+
+      '<div class="card">' +
+        '<h3>' + IC('medal') + ' प्रमाणपत्र सेटिंग (Certificate Setting)</h3>' +
+        '<label class="check-row"><input type="checkbox" id="msCertReq"' +
+          (A.data.settings && A.data.settings.requireApprovalForCertificate ? ' checked' : '') + '>' +
+          '<span><strong>प्रमाणपत्र जारी करने से पहले पहचान स्वीकृति अनिवार्य है</strong><br>' +
+          '<span class="muted small">चालू होने पर बिना "Approved" प्रोफ़ाइल को प्रमाणपत्र नहीं मिलेगा। ' +
+          'यह सेटिंग केवल मास्टर व्यवस्थापक बदल सकती हैं।</span></span></label>' +
+      '</div>' +
+
       '<div class="row-actions">' +
         '<button class="btn btn-primary big" id="msCsv">' + IC('download') + ' गतिविधि रिपोर्ट (CSV)</button>' +
         '<button class="btn btn-ghost" id="msLock">मास्टर डैशबोर्ड बंद करें</button>' +
@@ -707,6 +871,65 @@
       A.toast('मास्टर डैशबोर्ड बंद कर दिया गया।');
       renderMaster();
     };
+    el('msCertReq').onchange = function () {
+      A.data.settings.requireApprovalForCertificate = el('msCertReq').checked;
+      A.saveSettings().then(function () {
+        A.toast('प्रमाणपत्र सेटिंग सहेज दी गई।');
+      });
+    };
+    /* सभी केंद्र — निर्णय बदलें/रद्द करें (कारण अनिवार्य) */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-ovr]'), function (n) {
+      n.onclick = function () {
+        var ref = n.getAttribute('data-ovr');
+        var target = null;
+        if (ref.indexOf('local:') === 0) {
+          target = A.getProfile(ref.slice(6));
+        } else {
+          var parts = ref.split(':');
+          (A.data.labs || []).forEach(function (lab) {
+            if (lab.id !== parts[1]) return;
+            (lab.profiles || []).forEach(function (p) {
+              if ((p.id || p.name) === parts[2]) target = p;
+            });
+          });
+        }
+        if (!target) return A.toast('रिकॉर्ड नहीं मिला।', 'err');
+        A.openModal(
+          '<h3>मास्टर निर्णय — बदलें / रद्द करें</h3>' +
+          '<p class="muted">बच्चा: <strong>' + esc(target.name) + '</strong> · वर्तमान: <strong>' + esc(A.identityStatus(target).label) + '</strong></p>' +
+          '<label class="field-label">नया निर्णय</label>' +
+          '<select class="field" id="ovrDecision">' +
+            '<option value="approved">APPROVED (स्वीकृत)</option>' +
+            '<option value="not_approved">NOT APPROVED (अस्वीकृत/रद्द)</option>' +
+            '<option value="pending">Pending (फिर से लंबित)</option>' +
+          '</select>' +
+          '<label class="field-label">कारण (दस्तावेज़ीकरण हेतु अनिवार्य)</label>' +
+          '<input class="field" id="ovrReason" placeholder="जैसे: दस्तावेज़ पुनः जाँचा गया">' +
+          '<div class="modal-actions">' +
+            '<button class="btn btn-ghost" id="ovrCancel">रद्द करें</button>' +
+            '<button class="btn btn-primary" id="ovrSave">दर्ज करें</button>' +
+          '</div>');
+        el('ovrCancel').onclick = A.closeModal;
+        el('ovrSave').onclick = function () {
+          var dec = el('ovrDecision').value;
+          var reason = el('ovrReason').value.trim();
+          if (reason.length < 3) return A.toast('कृपया कारण लिखें (दस्तावेज़ीकरण आवश्यक है)।', 'err');
+          var idn = ensureIdentity(target);
+          idn.status = dec === 'pending' ? 'pending' : dec;
+          idn.decision = dec;
+          idn.reviewedBy = A.masterName();
+          idn.reviewedAt = Date.now();
+          idn.reason = reason;
+          pushIdentityHistory(target, 'master_override_' + dec, reason, 'Master Administrator', A.masterName());
+          var save = ref.indexOf('local:') === 0 ? A.saveProfiles() : A.saveLabs();
+          save.then(function () {
+            A.closeModal();
+            A.toast('मास्टर निर्णय दर्ज हो गया (कारण सहित)।');
+            renderMaster();
+          });
+        };
+      };
+    });
   }
 
   function exportActivityCsv(acts) {
@@ -1459,6 +1682,7 @@
         '<td>' + esc(A.classLabel(p.className) || '—') + '</td>' +
         '<td>' + esc(p.school || '—') + '</td>' +
         '<td>' + esc(p.dob || '—') + '<br><span class="small muted">उम्र: ' + esc(age ? A.formatAge(age) : '—') + '</span></td>' +
+        '<td>' + identityChip(p) + '</td>' +
         '<td>' + A.formatDate(p.createdAt) + '</td>' +
         '<td>' + ms + ' माइलस्टोन</td>' +
         '<td>' + (p.active === false ? '<span class="chip off">निष्क्रिय</span>' : '<span class="chip on">सक्रिय</span>') + '</td>' +
@@ -1478,7 +1702,7 @@
         (all.length
           ? '<table class="records" id="recordsTable"><thead><tr>' +
             '<th></th><th>नाम और सपना</th><th>कक्षा</th><th>स्कूल</th><th>जन्मतिथि / उम्र</th>' +
-            '<th>बनाई गई</th><th>प्रगति</th><th>स्थिति</th><th>कार्य</th>' +
+            '<th>पहचान स्थिति</th><th>बनाई गई</th><th>प्रगति</th><th>स्थिति</th><th>कार्य</th>' +
             '</tr></thead><tbody>' + rows + '</tbody></table>'
           : '<div class="empty-state"><div class="empty-icon">' + IC('mascotWave') + '</div>' +
             '<p class="muted">अभी कोई बच्चा पंजीकृत नहीं है। ऐप में जाकर पहली प्रोफ़ाइल बनाएँ।</p></div>') +
@@ -1530,6 +1754,58 @@
         global.App.go('#/admin/children');
       });
     };
+  }
+
+  function identityPanelHtml(p) {
+    var A = global.App;
+    var idn = ensureIdentity(p);
+    var histRows = (idn.history || []).slice().reverse().map(function (h) {
+      var labels = {
+        verification_submitted: 'शिक्षक ने भौतिक दस्तावेज़ जाँच की पुष्टि भेजी',
+        approved: 'केंद्र व्यवस्थापक ने स्वीकृत (APPROVED) किया',
+        not_approved: 'केंद्र व्यवस्थापक ने अस्वीकृत (NOT APPROVED) किया',
+        master_override_approved: 'मास्टर व्यवस्थापक ने स्वीकृत किया (override)',
+        master_override_not_approved: 'मास्टर व्यवस्थापक ने अस्वीकृत/रद्द किया (override)'
+      };
+      return '<li><span class="tick">' + IC(h.action.indexOf('approved') > -1 && h.action !== 'not_approved' ? 'check' : 'clock') + '</span>' +
+        '<div><strong>' + esc(labels[h.action] || h.action) + '</strong><br>' +
+        '<span class="small muted">' + esc(h.role) + ' · ' + esc(h.by) + ' · ' + esc(A.formatDate(h.at)) + '</span>' +
+        (h.reason ? '<br><span class="small">कारण: ' + esc(h.reason) + '</span>' : '') + '</div></li>';
+    }).join('');
+
+    var canDecide = idn.stage === 'verified' && idn.status === 'pending';
+    return '<div class="card consent-card">' +
+      '<div class="consent-grid">' +
+        '<div><span class="muted small">वर्तमान स्थिति</span><br>' + identityChip(p) + '</div>' +
+        '<div><span class="muted small">शिक्षक सत्यापन</span><br>' +
+          (idn.stage === 'verified'
+            ? '<span class="chip on">जाँच की पुष्टि प्राप्त</span>'
+            : '<span class="chip off">अभी नहीं</span>') + '</div>' +
+        '<div><span class="muted small">सत्यापित किसने (Teacher ID)</span><br>' + esc(idn.verifiedByName || '—') + '</div>' +
+        '<div><span class="muted small">सत्यापन दिनांक</span><br>' + esc(idn.verifiedAt ? A.formatDate(idn.verifiedAt) : '—') + '</div>' +
+        '<div><span class="muted small">सत्यापन पुष्टि</span><br><span class="small">' + esc(idn.verificationNote || '—') + '</span></div>' +
+        '<div><span class="muted small">निर्णय (Reviewed by)</span><br>' + esc(idn.reviewedBy || '—') + '</div>' +
+        '<div><span class="muted small">निर्णय दिनांक</span><br>' + esc(idn.reviewedAt ? A.formatDate(idn.reviewedAt) : '—') + '</div>' +
+        '<div><span class="muted small">आंतरिक कारण</span><br><span class="small">' + esc(idn.reason || '—') + '</span></div>' +
+      '</div>' +
+      '<p class="note small">नोट: पहचान दस्तावेज़ का कोई नंबर, चित्र या स्कैन यहाँ संग्रहित नहीं होता — ' +
+        'शिक्षक केवल भौतिक जाँच की पुष्टि दर्ज करता है। यह स्थिति सीखने की प्रगति से अलग है।</p>' +
+      (canDecide
+        ? '<div class="row-actions tight">' +
+            '<label class="field-label" style="width:100%">निर्णय का आंतरिक कारण (वैकल्पिक)</label>' +
+            '<input class="field" id="idReason" placeholder="जैसे: दस्तावेज़ स्पष्ट दिखा">' +
+            '<button class="btn btn-green" id="idApprove">' + IC('check') + ' APPROVED करें</button>' +
+            '<button class="btn btn-danger" id="idReject">NOT APPROVED करें</button>' +
+          '</div>'
+        : '') +
+      ((A.state.masterLoggedIn && idn.stage === 'verified')
+        ? '<div class="row-actions tight">' +
+            '<button class="btn btn-outline" id="idOverride">' + IC('edit') + ' निर्णय बदलें / रद्द करें (Master)</button>' +
+          '</div>'
+        : '') +
+      '<h4>स्वीकृति इतिहास (Approval History)</h4>' +
+      '<ul class="point-list compact">' + (histRows || '<li><span class="tick">' + IC('clock') + '</span>अभी कोई प्रविष्टि नहीं</li>') + '</ul>' +
+    '</div>';
   }
 
   function renderChild(id) {
@@ -1614,9 +1890,6 @@
               return '<option value="' + esc(t.id) + '"' + (p.teacherId === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>';
             }).join('') +
           '</select>' +
-          '<label class="field-label">आधार नंबर (वैकल्पिक — केवल व्यवस्थापक रिकॉर्ड)</label>' +
-          '<input class="field" id="cdAadhaar" value="' + esc(formatAadhaar(p.aadhaar || '')) + '" placeholder="12 अंक" maxlength="14" inputmode="numeric">' +
-          '<p class="note small">नोट: आधार नंबर नियमित पंजीकरण का हिस्सा नहीं है — केवल व्यवस्थापक चाहे तो रिकॉर्ड में रख सकता है। सूची/रिपोर्ट में छिपा रहता है।</p>' +
           '<label class="field-label">फ़ोटो</label>' +
           '<div class="photo-actions">' +
             '<input type="file" id="cdFile" accept="image/*" class="hidden-input">' +
@@ -1657,6 +1930,9 @@
         '<p class="small muted">सहमति वापस लेते ही बच्चे की फ़ोटो हर जगह दिखनी बंद हो जाती है। रिकॉर्ड और सीखने की प्रगति बनी रहती है।</p>' +
       '</div>' +
 
+      '<h3 class="section-title">पहचान स्वीकृति (Identity Approval)</h3>' +
+      identityPanelHtml(p) +
+
       '<h3 class="section-title">सीखने के माइलस्टोन</h3>' +
       '<div class="ms-grid">' + msHtml + '</div>' +
 
@@ -1692,6 +1968,69 @@
       photoData = null;
       global.App.toast('फ़ोटो हटा दी जाएगी — सहेजें दबाएँ।');
     };
+
+    /* पहचान स्वीकृति — निर्णय बटन */
+    var idApproveBtn = el('idApprove');
+    if (idApproveBtn) {
+      idApproveBtn.onclick = function () {
+        decideIdentity(p, 'approved', el('idReason').value.trim(), 'Centre Administrator');
+        A.toast('प्रोफ़ाइल स्वीकृत (APPROVED) कर दी गई।');
+        renderChild(id);
+      };
+    }
+    var idRejectBtn = el('idReject');
+    if (idRejectBtn) {
+      idRejectBtn.onclick = function () {
+        decideIdentity(p, 'not_approved', el('idReason').value.trim(), 'Centre Administrator');
+        A.toast('प्रोफ़ाइल अस्वीकृत (NOT APPROVED) दर्ज की गई।');
+        renderChild(id);
+      };
+    }
+    var idOverrideBtn = el('idOverride');
+    if (idOverrideBtn) {
+      idOverrideBtn.onclick = function () {
+        A.openModal(
+          '<h3>मास्टर व्यवस्थापक — निर्णय बदलें / रद्द करें</h3>' +
+          '<p class="muted">वर्तमान स्थिति: <strong>' + esc(A.identityStatus(p).label) + '</strong></p>' +
+          '<label class="field-label">नया निर्णय</label>' +
+          '<select class="field" id="ovDecision">' +
+            '<option value="approved">APPROVED (स्वीकृत)</option>' +
+            '<option value="not_approved">NOT APPROVED (अस्वीकृत/रद्द)</option>' +
+            '<option value="pending">Pending (फिर से लंबित)</option>' +
+          '</select>' +
+          '<label class="field-label">कारण (दस्तावेज़ीकरण हेतु अनिवार्य)</label>' +
+          '<input class="field" id="ovReason" placeholder="जैसे: दस्तावेज़ पुनः जाँचा गया">' +
+          '<div class="modal-actions">' +
+            '<button class="btn btn-ghost" id="ovCancel">रद्द करें</button>' +
+            '<button class="btn btn-primary" id="ovSave">दर्ज करें</button>' +
+          '</div>');
+        el('ovCancel').onclick = A.closeModal;
+        el('ovSave').onclick = function () {
+          var dec = el('ovDecision').value;
+          var reason = el('ovReason').value.trim();
+          if (reason.length < 3) return A.toast('कृपया कारण लिखें (दस्तावेज़ीकरण आवश्यक है)।', 'err');
+          if (dec === 'pending') {
+            p.identity.status = 'pending';
+            p.identity.decision = 'pending';
+            p.identity.reviewedBy = A.masterName();
+            p.identity.reviewedAt = Date.now();
+            p.identity.reason = reason;
+            pushIdentityHistory(p, 'master_override_pending', reason, 'Master Administrator', A.masterName());
+            A.saveProfiles().then(function () {
+              A.closeModal();
+              A.toast('निर्णय रद्द कर फिर से लंबित किया गया।');
+              renderChild(id);
+            });
+          } else {
+            overrideIdentity(p, dec, reason).then(function () {
+              A.closeModal();
+              A.toast('मास्टर निर्णय दर्ज हो गया।');
+              renderChild(id);
+            });
+          }
+        };
+      };
+    }
 
     var withdrawBtn = el('cdWithdrawPhoto');
     if (withdrawBtn) {
@@ -1736,7 +2075,6 @@
       p.dob = dob;
       p.dream = el('cdDream').value || null;
       p.teacherId = el('cdTeacher').value || null;
-      p.aadhaar = String(el('cdAadhaar').value || '').replace(/\D/g, '');
       if (A.consentOf(p).photoConsent === true) {
         p.photo = photoData;
       } else {
