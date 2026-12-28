@@ -91,6 +91,12 @@
       return Store.get('sessions', []);
     }).then(function (se) {
       data.sessions = se || [];
+      return Store.get('signatories', []);
+    }).then(function (sg) {
+      data.signatories = sg || [];
+      return Store.get('certificates', []);
+    }).then(function (ce) {
+      data.certificates = ce || [];
       return migrateData();
     }).then(function () {
       return ensureMasterDefault();
@@ -134,6 +140,11 @@
           changed = true;
         }
       });
+      /* स्थायी छात्र ID — जिन रिकॉर्ड में न हो, उन्हें एक बार दे दी जाती है (स्थायी, कभी नहीं बदलती) */
+      if (!p.studentId) {
+        p.studentId = '__PENDING__';
+        changed = true;
+      }
       /* पहचान स्वीकृति रिकॉर्ड — केवल सत्यापन/स्वीकृति स्थिति, दस्तावेज़ डेटा नहीं */
       if (!p.identity) {
         p.identity = { status: 'pending', stage: 'none', history: [] };
@@ -153,6 +164,15 @@
         });
       }
     });
+
+    /* स्थायी छात्र ID: बनाई गई तारीख के क्रम में एक बार आवंटित (स्थायी) */
+    var pending = data.profiles.filter(function (p) { return p.studentId === '__PENDING__'; });
+    if (pending.length) {
+      pending.sort(function (a, b) { return (a.createdAt || 0) - (b.createdAt || 0); });
+      pending.forEach(function (p) { p.studentId = nextStudentId(); });
+      changed = true;
+    }
+
     return changed ? saveProfiles() : Promise.resolve();
   }
 
@@ -186,6 +206,276 @@
     return Store.set('sessions', data.sessions || []);
   }
 
+  function saveSignatories() {
+    return Store.set('signatories', data.signatories || []);
+  }
+
+  /* ============ प्रमाणपत्र PDF (पूरी तरह ऑफ़लाइन, कोई लाइब्रेरी नहीं) ============ */
+  function imageToBytes(dataUrl) {
+    var base64 = dataUrl.split(',')[1] || '';
+    var bin = atob(base64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  /* न्यूनतम PDF: एक A4-लैंडस्केप पेज जिसमें प्रमाणपत्र की उच्च-गुणवत्ता JPEG छवि */
+  function buildPdf(jpegBytes, imgW, imgH, pageW, pageH) {
+    var enc = new TextEncoder();
+    var chunks = [], offsets = [], total = 0;
+    function push(b) { chunks.push(b); total += b.length; }
+    function pushStr(s) { push(enc.encode(s)); }
+    pushStr('%PDF-1.4\n');
+    offsets[1] = total;
+    pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    offsets[2] = total;
+    pushStr('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+    offsets[3] = total;
+    pushStr('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pageW + ' ' + pageH + ']\n' +
+      '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n');
+    offsets[4] = total;
+    pushStr('4 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + imgW + ' /Height ' + imgH +
+      ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpegBytes.length + ' >>\nstream\n');
+    push(jpegBytes);
+    pushStr('\nendstream\nendobj\n');
+    var content = 'q ' + pageW + ' 0 0 ' + pageH + ' 0 0 cm /Im0 Do Q';
+    offsets[5] = total;
+    pushStr('5 0 obj\n<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream\nendobj\n');
+    var xrefPos = total;
+    pushStr('xref\n0 6\n0000000000 65535 f \n');
+    for (var i = 1; i <= 5; i++) {
+      pushStr(('0000000000' + offsets[i]).slice(-10) + ' 00000 n \n');
+    }
+    pushStr('trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF');
+    var out = new Uint8Array(total);
+    var pos = 0;
+    chunks.forEach(function (c) { out.set(c, pos); pos += c.length; });
+    return out;
+  }
+
+  function downloadBytes(filename, bytes, mime) {
+    var blob = new Blob([bytes], { type: mime || 'application/pdf' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 300);
+  }
+
+  /* A4 लैंडस्केप प्रमाणपत्र — उच्च रिज़ॉल्यूशन कैनवास (300 DPI)
+     दोनों भाषाओं की टाइपोग्राफी; लोगो/हस्ताक्षर बिना विकृति (aspect-safe) */
+  function drawCertificateCanvas(p, mod, certRec, signatory) {
+    return new Promise(function (resolve) {
+      var W = 3508, H = 2480;
+      var canvas = document.createElement('canvas');
+      canvas.width = W; canvas.height = H;
+      var ctx = canvas.getContext('2d');
+      var FONT = '"Nirmala UI", "Mangal", "Noto Sans Devanagari", "Segoe UI", Arial, sans-serif';
+
+      function drawAll(logo, signImg) {
+        /* पृष्ठभूमि */
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, W, H);
+        /* सुरुचिपूर्ण दोहरी सीमा */
+        ctx.strokeStyle = '#1E3A8A';
+        ctx.lineWidth = 12;
+        roundRect(ctx, 60, 60, W - 120, H - 120, 28);
+        ctx.stroke();
+        ctx.strokeStyle = '#C9A227';
+        ctx.lineWidth = 4;
+        roundRect(ctx, 100, 100, W - 200, H - 200, 20);
+        ctx.stroke();
+
+        /* लोगो (अनुपात सुरक्षित) */
+        if (logo) {
+          var lh = 300, lw = logo.width * (lh / logo.height);
+          ctx.drawImage(logo, (W - lw) / 2, 150, lw, lh);
+        }
+        /* ब्रांड */
+        centerText(ctx, 'Ujjawal बालमित्र', 590, 'bold 108px ' + FONT, '#1E3A8A');
+        centerText(ctx, 'उज्ज्वल बालमित्र · Ujjawal Computer Lab', 676, '52px ' + FONT, '#55607A');
+        centerSpaced(ctx, 'CERTIFICATE OF COMPLETION', 840, 'bold 88px ' + FONT, '#B8860B', 10);
+        centerText(ctx, 'सीखने का प्रमाणपत्र', 928, '56px ' + FONT, '#55607A');
+
+        /* आधिकारिक मॉड्यूल शीर्षक */
+        centerText(ctx, mod.titleEn || '', 1090, 'bold 92px ' + FONT, '#1E3A8A');
+        centerText(ctx, mod.title, 1178, '62px ' + FONT, '#2D3748');
+        ctx.strokeStyle = '#C9A227';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(W / 2 - 220, 1230);
+        ctx.lineTo(W / 2 + 220, 1230);
+        ctx.stroke();
+
+        /* प्रस्तुति पंक्ति */
+        centerText(ctx, 'This certificate is presented to', 1352, 'italic 56px ' + FONT, '#55607A');
+        centerText(ctx, p.name, 1500, 'bold 150px ' + FONT, '#B8860B');
+        var meta = 'Student ID: ' + (p.studentId || '—') + '   ·   Class/Kaksha: ' + (classLabel(p.className) || '—') +
+          (p.school ? '   ·   School: ' + p.school : '');
+        centerText(ctx, meta, 1596, '50px ' + FONT, '#2D3748');
+
+        /* उपलब्धि कथन */
+        wrapCenter(ctx, 'in recognition of successfully completing the ' + (mod.titleEn || '') +
+          ' learning module under Ujjawal बालमित्र.', 1712, '50px ' + FONT, '#2D3748', W - 700, 62);
+        wrapCenter(ctx, 'Ujjawal बालमित्र के अंतर्गत "' + mod.title +
+          '" सीखने का मॉड्यूल सफलतापूर्वक पूरा करने के प्रतीक स्वरूप।', 1846, '48px ' + FONT, '#55607A', W - 700, 60);
+
+        /* कौशल */
+        centerSpaced(ctx, 'SKILLS DEVELOPED · विकसित कौशल', 1958, 'bold 52px ' + FONT, '#1E3A8A', 6);
+        var skills = [];
+        mod.steps.forEach(function (s) {
+          if ((s.type === 'activity' || s.type === 'practical') && s.activity) skills.push(s.activity.title);
+        });
+        drawSkillChips(ctx, skills, 2006, FONT);
+
+        /* हस्ताक्षर पंक्ति (काल्पनिक हस्ताक्षर कभी नहीं) */
+        var cols = [W * 0.22, W * 0.5, W * 0.78];
+        var signLabels = ['Teacher · शिक्षक', 'Centre Administrator · केंद्र व्यवस्थापक',
+          (signatory ? signatory.designation : 'Chairperson / President') + ' · अध्यक्ष'];
+        var signNames = [teacherNameFor(p), centreAdminNameFor(p), signatory ? signatory.name : 'अधिकृत हस्ताक्षर की प्रतीक्षा'];
+        for (var ci = 0; ci < 3; ci++) {
+          var x = cols[ci];
+          centerTextAt(ctx, x, signNames[ci], 2160, '46px ' + FONT, '#2D3748');
+          if (ci === 2 && signImg) {
+            /* हस्ताक्षर छवि — अनुपात सुरक्षित (contain), कोई विकृति नहीं */
+            var boxW = 380, boxH = 92;
+            var iw = signImg.width, ih = signImg.height;
+            var scale = Math.min(boxW / iw, boxH / ih);
+            var dw = iw * scale, dh = ih * scale;
+            ctx.drawImage(signImg, x - dw / 2, 2185 + (boxH - dh) / 2, dw, dh);
+          } else {
+            ctx.strokeStyle = '#2D3748';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(x - 210, 2262);
+            ctx.lineTo(x + 210, 2262);
+            ctx.stroke();
+          }
+          centerTextAt(ctx, x, signLabels[ci], 2318, '40px ' + FONT, '#55607A');
+        }
+
+        /* पाद-पंक्ति: तिथियाँ + अद्वितीय प्रमाणपत्र ID */
+        var foot = 'Module completed: ' + formatDate(certRec.completionDate) +
+          '   ·   Issue date: ' + formatDate(certRec.issueDate) +
+          '   ·   Issue year: ' + certRec.year +
+          '   ·   Certificate ID: ' + certRec.certId;
+        centerText(ctx, foot, 2372, '38px ' + FONT, '#55607A');
+        resolve(canvas);
+      }
+
+      /* चित्र लोड करें (लोगो स्थानीय; हस्ताक्षर केवल अधिकृत हो तो) */
+      var logo = new Image();
+      var signImg = null;
+      var pending = 1;
+      if (signatory && signatory.image) {
+        pending = 2;
+        signImg = new Image();
+        signImg.onload = signImg.onerror = function () { pending--; if (!pending) drawAll(logo, signImg); };
+        signImg.src = signatory.image;
+      }
+      logo.onload = logo.onerror = function () { pending--; if (!pending) drawAll(logo, signImg); };
+      logo.src = 'assets/logo.png';
+    });
+  }
+
+  function teacherNameFor(p) {
+    var name = '';
+    (data.teachers || []).forEach(function (t) { if (t.id === p.teacherId) name = t.name; });
+    if (!name) {
+      var idn = identityOf(p);
+      name = idn.verifiedByName || '—';
+    }
+    return name;
+  }
+
+  function centreAdminNameFor(p) {
+    var idn = identityOf(p);
+    return idn.reviewedBy || (data.settings && data.settings.labName) || 'केंद्र व्यवस्थापक';
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function centerText(ctx, text, y, font, color) {
+    centerTextAt(ctx, ctx.canvas.width / 2, text, y, font, color);
+  }
+
+  function centerTextAt(ctx, x, text, y, font, color) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(text, x, y);
+  }
+
+  function centerSpaced(ctx, text, y, font, color, spacing) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    var total = 0, i;
+    for (i = 0; i < text.length; i++) total += ctx.measureText(text[i]).width + spacing;
+    total -= spacing;
+    var x = (ctx.canvas.width - total) / 2;
+    for (i = 0; i < text.length; i++) {
+      ctx.fillText(text[i], x, y);
+      x += ctx.measureText(text[i]).width + spacing;
+    }
+    ctx.textAlign = 'center';
+  }
+
+  function wrapCenter(ctx, text, y, font, color, maxWidth, lineHeight) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    var words = text.split(' ');
+    var line = '';
+    var yy = y;
+    for (var i = 0; i < words.length; i++) {
+      var test = line ? line + ' ' + words[i] : words[i];
+      if (ctx.measureText(test).width > maxWidth && line) {
+        ctx.fillText(line, ctx.canvas.width / 2, yy);
+        line = words[i];
+        yy += lineHeight;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, ctx.canvas.width / 2, yy);
+  }
+
+  function drawSkillChips(ctx, skills, y, FONT) {
+    ctx.font = '46px ' + FONT;
+    var widths = skills.map(function (s) { return ctx.measureText(s).width + 60; });
+    var total = widths.reduce(function (a, b) { return a + b; }, 0) + (skills.length - 1) * 24;
+    var x = (ctx.canvas.width - total) / 2;
+    for (var i = 0; i < skills.length; i++) {
+      ctx.fillStyle = '#EAF1FB';
+      roundRect(ctx, x, y, widths[i], 88, 20);
+      ctx.fill();
+      ctx.strokeStyle = '#1E3A8A';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#1E3A8A';
+      ctx.font = '46px ' + FONT;
+      ctx.textAlign = 'center';
+      ctx.fillText(skills[i], x + widths[i] / 2, y + 58);
+      x += widths[i] + 24;
+    }
+    ctx.textAlign = 'center';
+  }
+
   function getProfile(id) {
     for (var i = 0; i < data.profiles.length; i++) {
       if (data.profiles[i].id === id) return data.profiles[i];
@@ -199,6 +489,23 @@
 
   function newId() {
     return 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
+  }
+
+  /* स्थायी छात्र ID (Permanent Student ID) — पंजीकरण पर बनती है, कभी नहीं बदलती
+     प्रारूप: UJ-YY-NNNN (जैसे UJ-26-0001) */
+  function nextStudentId() {
+    var maxSeq = 0;
+    (data.profiles || []).forEach(function (p) {
+      var m = /^UJ-(\d{2})-(\d{4})$/.exec(p.studentId || '');
+      if (m) {
+        var seq = parseInt(m[2], 10);
+        if (seq > maxSeq) maxSeq = seq;
+      }
+    });
+    var yy = String(new Date().getFullYear()).slice(-2);
+    var num = String(maxSeq + 1);
+    while (num.length < 4) num = '0' + num;
+    return 'UJ-' + yy + '-' + num;
   }
 
   /* ---------------- प्रमाणीकरण ---------------- */
@@ -408,6 +715,7 @@
       case 'achievements': return renderAchievements();
       case 'help': return renderHelp();
       case 'teacher': return global.Admin.render('teacher-view');
+      case 'certificate': return renderCertificateView(parts[1]);
       case 'admin': return global.Admin.render(parts[1] || 'login', parts[2]);
       default: return renderHome();
     }
@@ -556,6 +864,7 @@
       return '<div class="profile-card" data-open="' + esc(p.id) + '">' +
         avatarHtml(p, 'big') +
         '<h3>' + esc(p.name) + '</h3>' +
+        '<p class="small muted">छात्र ID: ' + esc(p.studentId || '—') + '</p>' +
         '<p class="muted small">' + esc(classLabel(p.className) || 'कक्षा दर्ज नहीं') +
           (age ? ' · उम्र: ' + esc(formatAge(age)) : '') + '</p>' +
         '<p class="muted small">' + (dream ? esc(dream.label) + ' बनना चाहते/चाहती हैं' : 'सपना अभी चुनना बाकी है') + '</p>' +
@@ -957,6 +1266,7 @@
       if (isNew) {
         var np = {
           id: newId(),
+          studentId: nextStudentId(),
           name: name,
           className: className,
           school: school,
@@ -993,39 +1303,240 @@
     };
   }
 
-  /* प्रमाणपत्र — पहचान स्वीकृति से अलग; मास्टर सेटिंग से अनिवार्य किया जा सकता है */
-  function certificateHtml(p) {
+  /* प्रमाणपत्र — पहचान स्वीकृति से अलग; मास्टर सेटिंग से अनिवार्य किया जा सकता है
+     हर अध्याय का अलग प्रमाणपत्र (A4 लैंडस्केप, प्रिंट/PDF) */
+  function certModuleCode(moduleId) {
+    return moduleId === 'computer' ? 'CB' : (moduleId === 'mobile' ? 'RM' : 'DS');
+  }
+
+  /* प्रमाणपत्र जारी करने का रजिस्टर — अद्वितीय ID, कोई डुप्लिकेट नहीं
+     प्रारूप: UJ-<मॉड्यूल कोड>-<वर्ष>-<क्रम>  जैसे UJ-CB-2026-0001 */
+  function saveCertificates() {
+    return Store.set('certificates', data.certificates || []);
+  }
+
+  function issueCertificate(p, mod) {
+    if (!data.certificates) data.certificates = [];
+    var existing = null;
+    data.certificates.forEach(function (c) {
+      if (c.childId === p.id && c.moduleId === mod.id) existing = c;
+    });
+    if (existing) return existing;
+    var code = certModuleCode(mod.id);
+    var year = new Date().getFullYear();
+    var maxSeq = 0;
+    data.certificates.forEach(function (c) {
+      if (c.moduleCode === code && c.year === year && c.seq > maxSeq) maxSeq = c.seq;
+    });
+    var next = maxSeq + 1;
+    function fmtSeq(n) {
+      var s = String(n);
+      while (s.length < 4) s = '0' + s;
+      return s;
+    }
+    /* डुप्लिकेट रोकथाम: ID पहले से हो तो अगला क्रम लें */
+    while (data.certificates.some(function (c) {
+      return c.certId === 'UJ-' + code + '-' + year + '-' + fmtSeq(next);
+    })) { next++; }
+    var certId = 'UJ-' + code + '-' + year + '-' + fmtSeq(next);
+    var idn = identityOf(p);
+    var rec = {
+      certId: certId,
+      childId: p.id,
+      studentId: p.studentId || '',
+      childName: p.name,
+      moduleId: mod.id,
+      moduleCode: code,
+      moduleName: mod.titleEn || mod.title,
+      year: year,
+      seq: next,
+      completionDate: (p.progress && p.progress[mod.id] && p.progress[mod.id].completedAt) || Date.now(),
+      issueDate: Date.now(),
+      approverId: idn.reviewedById || (state.adminId || 'primary'),
+      approverName: idn.reviewedBy || (data.settings && data.settings.labName) || 'केंद्र व्यवस्थापक',
+      status: 'issued'
+    };
+    data.certificates.push(rec);
+    saveCertificates();
+    return rec;
+  }
+
+  function certificateGateHtml(p) {
     var needsApproval = !!(data.settings && data.settings.requireApprovalForCertificate);
     var approved = identityStatus(p).key === 'approved';
     if (needsApproval && !approved) {
       return '<div class="card empty-state">' +
         '<div class="empty-icon">' + IC('lock') + '</div>' +
         '<p class="muted"><strong>प्रमाणपत्र के लिए पहचान स्वीकृति आवश्यक है।</strong><br>' +
-        'आपकी प्रोफ़ाइल की स्थिति: <strong>' + esc(identityStatus(p).label) + '</strong><br>' +
-        'केंद्र व्यवस्थापक से पहचान स्वीकृति के बाद प्रमाणपत्र मिलेगा।</p>' +
-        '</div>';
+        'प्रोफ़ाइल स्थिति: <strong>' + esc(identityStatus(p).label) + '</strong><br>' +
+        'केंद्र व्यवस्थापक से पहचान स्वीकृति के बाद प्रमाणपत्र मिलेगा।</p></div>';
     }
-    return '<div class="card certificate-card" id="certificateBox">' +
-      '<div class="cert-inner">' +
-        '<div class="cert-logo"><img src="assets/logo.png" alt="Ujjawal बालमित्र"></div>' +
-        '<h3>प्रमाणपत्र (Certificate of Completion)</h3>' +
-        '<p class="muted">यह प्रमाणित किया जाता है कि</p>' +
-        '<h2 class="cert-name">' + esc(p.name) + '</h2>' +
-        '<p class="muted">' + esc(classLabel(p.className) || '') + (p.school ? ' · ' + esc(p.school) : '') + '</p>' +
-        '<p>ने <strong>Ujjawal बालमित्र</strong> के डिजिटल सीखने के अध्याय पूरे किए हैं।</p>' +
-        '<div class="cert-row">' +
-          C.modules.map(function (m) {
-            var done = p.progress && p.progress[m.id] && p.progress[m.id].completed;
-            return '<span class="chip ' + (done ? 'on' : 'off') + '">' + esc(m.title) + (done ? ' ✓' : '') + '</span>';
-          }).join('') +
+    return '';
+  }
+
+  function certificateCardsHtml(p) {
+    var gate = certificateGateHtml(p);
+    if (gate) return gate;
+    var cards = C.modules.map(function (m) {
+      var pr = p.progress && p.progress[m.id];
+      var done = pr && pr.completed;
+      return '<div class="cert-select-card' + (done ? '' : ' locked') + '">' +
+        '<div class="mini-icon">' + IC(m.icon) + '</div>' +
+        '<strong>' + esc(m.titleEn) + '</strong>' +
+        '<span class="small muted">' + esc(m.title) + '</span>' +
+        (done
+          ? '<button class="btn btn-primary" data-go="#/certificate/' + m.id + '">प्रमाणपत्र देखें / प्रिंट</button>'
+          : '<span class="small muted">अध्याय पूरा करने पर उपलब्ध</span>') +
+      '</div>';
+    }).join('');
+    return '<div class="cert-select-grid">' + cards + '</div>';
+  }
+
+  /* A4 लैंडस्केप प्रमाणपत्र (Certificate) */
+  function renderCertificateView(moduleId) {
+    var p = currentProfile();
+    if (!p) return go('#/profiles');
+    var mod = C.moduleById(moduleId);
+    if (!mod) return go('#/achievements');
+    var pr = (p.progress && p.progress[moduleId]) || {};
+    var A = { idn: identityOf(p) };
+
+    var notice = '';
+    if (!pr.completed) {
+      notice = '<div class="card empty-state"><p class="muted">यह अध्याय अभी पूरा नहीं हुआ — प्रमाणपत्र अध्याय पूरा करने पर बनेगा।</p></div>';
+    }
+    var gate = certificateGateHtml(p);
+    if (gate) notice = gate;
+    if (notice) {
+      view().innerHTML =
+        '<div class="row-actions"><button class="btn btn-ghost" data-go="#/achievements">' + IC('back') + ' वापस</button></div>' +
+        notice;
+      bindGo();
+      return;
+    }
+
+    /* कौशल (Skills) — इस अध्याय की गतिविधियाँ */
+    var skills = [];
+    mod.steps.forEach(function (s) {
+      if ((s.type === 'activity' || s.type === 'practical') && s.activity) skills.push(s.activity.title);
+    });
+
+    /* शिक्षक का नाम */
+    var teacherName = '';
+    (data.teachers || []).forEach(function (t) { if (t.id === p.teacherId) teacherName = t.name; });
+    if (!teacherName && A.idn.verifiedByName) teacherName = A.idn.verifiedByName;
+
+    /* केंद्र व्यवस्थापक का नाम */
+    var centreAdminName = A.idn.reviewedBy || (data.settings && data.settings.labName) || 'केंद्र व्यवस्थापक';
+
+    /* अध्यक्ष/Chairperson — केवल स्पष्ट रूप से अधिकृत हस्ताक्षर (काल्पनिक नहीं) */
+    var signatory = null;
+    (data.signatories || []).forEach(function (sg) {
+      if (!sg.approved || signatory) return;
+      if (/chairperson|president|अध्यक्ष|अध्यक्षा/i.test(sg.designation || '')) signatory = sg;
+    });
+    if (!signatory) {
+      (data.signatories || []).forEach(function (sg) {
+        if (sg.approved && !signatory) signatory = sg;
+      });
+    }
+
+    var completedAt = pr.completedAt || p.updatedAt || Date.now();
+    var certRec = issueCertificate(p, mod);
+
+    view().innerHTML =
+      '<div class="row-actions no-print">' +
+        '<button class="btn btn-ghost" data-go="#/achievements">' + IC('back') + ' वापस</button>' +
+        '<button class="btn btn-primary big" id="certPdf">' + IC('download') + ' PDF डाउनलोड करें</button>' +
+        '<button class="btn btn-outline big" id="certPrint">' + IC('save') + ' प्रिंट करें (A4 लैंडस्केप)</button>' +
+      '</div>' +
+
+      '<div class="cert-sheet">' +
+        '<div class="cert-border">' +
+          '<div class="cert-top">' +
+            '<div class="cert-logo"><img src="assets/logo.png" alt="Ujjawal"></div>' +
+            '<h1 class="cert-brand">Ujjawal बालमित्र</h1>' +
+            '<p class="cert-brand-hi">उज्ज्वल बालमित्र · Ujjawal Computer Lab</p>' +
+            '<h2 class="cert-title">Certificate of Completion</h2>' +
+            '<p class="cert-title-hi">सीखने का प्रमाणपत्र</p>' +
+            '<div class="cert-module">' +
+              '<div class="cert-module-en">' + esc(mod.titleEn) + '</div>' +
+              '<div class="cert-module-hi">' + esc(mod.title) + '</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<p class="cert-presented">This certificate is presented to</p>' +
+          '<h2 class="cert-name">' + esc(p.name) + '</h2>' +
+          '<p class="cert-meta">Student ID: <strong>' + esc(p.studentId || '—') + '</strong>' +
+            ' · Class/Kaksha: <strong>' + esc(classLabel(p.className) || '—') + '</strong>' +
+            (p.school ? ' · School: <strong>' + esc(p.school) + '</strong>' : '') + '</p>' +
+          '<p class="cert-statement">' +
+            'in recognition of successfully completing the <strong>' + esc(mod.titleEn) + '</strong> learning module under Ujjawal बालमित्र।' +
+            '<br><span class="cert-statement-hi">' +
+            'Ujjawal बालमित्र के अंतर्गत <strong>' + esc(mod.title) + '</strong> सीखने का मॉड्यूल सफलतापूर्वक पूरा करने के प्रतीक स्वरूप।</span></p>' +
+
+          '<div class="cert-skills">' +
+            '<div class="cert-skills-title">Skills Developed · विकसित कौशल</div>' +
+            '<div class="cert-skills-row">' +
+              skills.map(function (s) { return '<span class="cert-skill">' + esc(s) + '</span>'; }).join('') +
+            '</div>' +
+          '</div>' +
+
+          '<div class="cert-sign-row">' +
+            '<div class="cert-sign">' +
+              '<div class="cert-sign-name">' + esc(teacherName || '—') + '</div>' +
+              '<div class="cert-sign-line"></div>' +
+              '<div class="cert-sign-label">Teacher · शिक्षक</div>' +
+            '</div>' +
+            '<div class="cert-sign">' +
+              '<div class="cert-sign-name">' + esc(centreAdminName) + '</div>' +
+              '<div class="cert-sign-line"></div>' +
+              '<div class="cert-sign-label">Centre Administrator · केंद्र व्यवस्थापक</div>' +
+            '</div>' +
+            '<div class="cert-sign">' +
+              '<div class="cert-sign-name">' + esc(signatory ? signatory.name : (signatory === null ? 'अधिकृत हस्ताक्षर की प्रतीक्षा' : '')) + '</div>' +
+              (signatory && signatory.image
+                ? '<div class="cert-sign-img"><img src="' + signatory.image + '" alt="signature"></div>'
+                : '<div class="cert-sign-line"></div>') +
+              '<div class="cert-sign-label">' + esc(signatory ? signatory.designation : 'Chairperson/President') + ' · अध्यक्ष</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="cert-foot">' +
+            '<span>Module completed: ' + esc(formatDate(certRec.completionDate)) + '</span>' +
+            '<span>Issue date: ' + esc(formatDate(certRec.issueDate)) + '</span>' +
+            '<span>Issue year: ' + certRec.year + '</span>' +
+            '<span>Certificate ID: ' + esc(certRec.certId) + '</span>' +
+          '</div>' +
         '</div>' +
-        '<p class="small muted">जारी दिनांक: ' + esc(new Date().toLocaleDateString('hi-IN')) +
-          ' · स्थिति: ' + esc(identityStatus(p).label) + '</p>' +
       '</div>' +
-      '<div class="row-actions" style="justify-content:center">' +
-        '<button class="btn btn-primary big" id="certPrint">' + IC('save') + ' प्रमाणपत्र प्रिंट करें</button>' +
-      '</div>' +
-    '</div>';
+      '<p class="note small no-print">प्रमाणपत्र ID हर जारी प्रमाणपत्र के लिए अद्वितीय है (' + esc(certRec.certId) + ') और जारी-रजिस्टर में दर्ज है। ' +
+        'PDF बनाना और डाउनलोड करना पूरी तरह ऑफ़लाइन काम करता है।</p>';
+
+    bindGo();
+    var printBtn = $('certPrint');
+    if (printBtn) printBtn.onclick = function () { window.print(); };
+    var pdfBtn = $('certPdf');
+    if (pdfBtn) {
+      pdfBtn.onclick = function () {
+        pdfBtn.disabled = true;
+        pdfBtn.textContent = 'PDF बन रहा है...';
+        var sig = null;
+        (data.signatories || []).forEach(function (sg) {
+          if (!sg.approved || sig) return;
+          if (/chairperson|president|अध्यक्ष|अध्यक्षा/i.test(sg.designation || '')) sig = sg;
+        });
+        drawCertificateCanvas(p, mod, certRec, sig).then(function (canvas) {
+          var jpeg = canvas.toDataURL('image/jpeg', 0.93);
+          var bytes = imageToBytes(jpeg);
+          var pdf = buildPdf(bytes, canvas.width, canvas.height, 842, 595);
+          downloadBytes(certRec.certId + '.pdf', pdf, 'application/pdf');
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = 'PDF डाउनलोड करें';
+          toast('प्रमाणपत्र PDF डाउनलोड हो गया: ' + certRec.certId + '.pdf');
+        });
+      };
+    }
   }
 
   function ageBoxHtml(p) {
@@ -1323,8 +1834,8 @@
         ? '<ul class="point-list card">' + activities.join('') + '</ul>'
         : '<div class="card empty-state"><p class="muted">अभी कोई गतिविधि पूरी नहीं हुई। पहला अध्याय शुरू करो!</p></div>') +
 
-      '<h3 class="section-title">प्रमाणपत्र (Certificate)</h3>' +
-      certificateHtml(p) +
+      '<h3 class="section-title">प्रमाणपत्र (Certificates)</h3>' +
+      certificateCardsHtml(p) +
 
       '<div class="row-actions">' +
         '<button class="btn btn-ghost" data-go="#/home">' + IC('home') + ' होम</button>' +
@@ -1448,6 +1959,9 @@
     saveTeachers: saveTeachers,
     saveAdmins: saveAdmins,
     saveSessions: saveSessions,
+    saveSignatories: saveSignatories,
+    saveCertificates: saveCertificates,
+    issueCertificate: issueCertificate,
     loadAll: loadAll,
     modulePercent: modulePercent,
     calcAge: calcAge,
@@ -1455,6 +1969,7 @@
     formatAgeFull: formatAgeFull,
     ageOfProfile: ageOfProfile,
     todayISO: todayISO,
+    nextStudentId: nextStudentId,
     photoAllowed: photoAllowed,
     consentOf: consentOf,
     identityOf: identityOf,

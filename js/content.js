@@ -138,6 +138,7 @@
     {
       id: 'computer',
       title: 'कंप्यूटर की दुनिया',
+      titleEn: 'COMPUTER BASICS',
       short: 'कंप्यूटर बेसिक्स',
       tagline: 'मॉनिटर, कीबोर्ड, माउस और सिस्टम यूनिट को पहचानो और चलाना सीखो।',
       icon: 'monitor',
@@ -294,6 +295,7 @@
     {
       id: 'mobile',
       title: 'मोबाइल मेरा साथी',
+      titleEn: 'RESPONSIBLE MOBILE USE',
       short: 'मोबाइल हैंडलिंग',
       tagline: 'मोबाइल के हर हिस्से और उसके सही उपयोग को समझो।',
       icon: 'phone',
@@ -439,6 +441,7 @@
     {
       id: 'safety',
       title: 'डिजिटल सुरक्षा की समझ',
+      titleEn: 'DIGITAL SAFETY',
       short: 'डिजिटल सेफ़्टी',
       tagline: 'पासवर्ड, OTP, लिंक और अनजान लोगों से बचना सीखो।',
       icon: 'shield',

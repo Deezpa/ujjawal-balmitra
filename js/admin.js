@@ -88,24 +88,51 @@
     var idn = ensureIdentity(p);
     idn.stage = 'verified';
     idn.verificationStatus = 'verified';
-    idn.verifiedBy = global.App.state.teacherId || '';
+    idn.verifiedById = global.App.state.teacherId || '';
     idn.verifiedByName = global.App.state.teacherName || '';
+    idn.verifiedBy = idn.verifiedById;
     idn.verifiedAt = Date.now();
     idn.verificationNote = note || 'पहचान दस्तावेज़ भौतिक रूप से जाँचा गया';
     pushIdentityHistory(p, 'verification_submitted', idn.verificationNote, 'Teacher');
     return global.App.saveProfiles();
   }
 
-  /* केंद्र व्यवस्थापक: स्वीकृत / अस्वीकृत */
+  /* केंद्र व्यवस्थापक: स्वीकृत / अस्वीकृत — पर अपना ही सत्यापन स्वयं स्वीकृत नहीं कर सकते */
   function decideIdentity(p, decision, reason, roleLabel) {
+    var A = global.App;
     var idn = ensureIdentity(p);
+    var approverName = A.state.adminName || 'केंद्र व्यवस्थापक';
+    var approverId = A.state.adminId || 'primary';
+    /* अलगाव-नियम: जिसने सत्यापन भेजा, वही व्यक्ति उसे स्वीकृत नहीं कर सकता */
+    if (idn.verifiedByName && approverName && idn.verifiedByName === approverName) {
+      return Promise.reject(new Error('SELF_APPROVAL'));
+    }
+    if (idn.verifiedById && approverId && idn.verifiedById === approverId) {
+      return Promise.reject(new Error('SELF_APPROVAL'));
+    }
     idn.status = decision;
     idn.decision = decision;
-    idn.reviewedBy = global.App.state.adminName || 'केंद्र व्यवस्थापक';
+    idn.reviewedById = approverId;
+    idn.reviewedBy = approverName;
     idn.reviewedAt = Date.now();
     idn.reason = reason || '';
     pushIdentityHistory(p, decision === 'approved' ? 'approved' : 'not_approved', reason, roleLabel || 'Centre Administrator');
     return global.App.saveProfiles();
+  }
+
+  /* केंद्र व्यवस्थापक: पुनः सत्यापन के लिए लौटाएँ (Return for Re-verification) */
+  function returnForReverification(p, remark) {
+    var A = global.App;
+    var idn = ensureIdentity(p);
+    idn.status = 'pending';
+    idn.stage = 'none';
+    idn.decision = 'reverification';
+    idn.reviewedById = A.state.adminId || 'primary';
+    idn.reviewedBy = A.state.adminName || 'केंद्र व्यवस्थापक';
+    idn.reviewedAt = Date.now();
+    idn.reason = remark || '';
+    pushIdentityHistory(p, 'returned_for_reverification', remark, 'Centre Administrator');
+    return A.saveProfiles();
   }
 
   /* मास्टर व्यवस्थापक: निर्णय बदल सकती हैं / रद्द कर सकती हैं (कारण सहित) */
@@ -287,6 +314,7 @@
           if (r.ok) {
             global.App.state.adminLoggedIn = true;
             global.App.state.adminName = r.name;
+            global.App.state.adminId = r.account;
             global.App.toast('स्वागत है, ' + r.name + '!');
             global.App.go('#/admin/dashboard');
           } else {
@@ -848,6 +876,51 @@
           : '<p class="muted">अभी कोई शिक्षक प्रोफ़ाइल नहीं बनी। "शिक्षक प्रोफ़ाइल" टैब से बनाएँ।</p>') +
       '</div>' +
 
+      '<h3 class="section-title">हस्ताक्षर प्रबंधन (Signature Management — Master Admin)</h3>' +
+      '<div class="card">' +
+        '<p class="muted small">केवल <strong>स्पष्ट रूप से अधिकृत</strong> हस्ताक्षर प्रमाणपत्र पर छपते हैं। ' +
+          'कोई काल्पनिक हस्ताक्षर नहीं बनाया जाता — अनुमति न होने पर सादी रेखा दिखती है।</p>' +
+        '<div id="signList">' +
+          ((A.data.signatories || []).length
+            ? (A.data.signatories || []).map(function (sg) {
+                return '<div class="sign-row">' +
+                  '<div class="sign-img">' + (sg.image ? '<img src="' + sg.image + '" alt="signature">' : '<span class="muted small">कोई छवि नहीं</span>') + '</div>' +
+                  '<div class="grow"><strong>' + esc(sg.name) + '</strong><br><span class="small muted">' + esc(sg.designation) + '</span></div>' +
+                  (sg.approved
+                    ? '<span class="chip on">अधिकृत (Authorised)</span>'
+                    : '<span class="chip off">अनधिकृत (Not authorised)</span>') +
+                  '<button class="btn ' + (sg.approved ? 'btn-ghost' : 'btn-green') + ' small-btn" data-sgtoggle="' + esc(sg.id) + '">' +
+                    (sg.approved ? 'अनुमति रद्द करें' : 'अनुमति दें (Authorise)') + '</button>' +
+                  '<button class="btn btn-ghost small-btn" data-sgdel="' + esc(sg.id) + '">हटाएँ</button>' +
+                '</div>';
+              }).join('')
+            : '<p class="muted small">अभी कोई हस्ताक्षरकर्ता नहीं जोड़ा गया।</p>') +
+        '</div>' +
+        '<button class="btn btn-primary" id="sgAdd">' + IC('edit') + ' नया हस्ताक्षरकर्ता जोड़ें</button>' +
+      '</div>' +
+
+      '<h3 class="section-title">प्रमाणपत्र रजिस्टर (Certificate Register)</h3>' +
+      '<div class="card table-card">' +
+        ((A.data.certificates || []).length
+          ? '<table class="records"><thead><tr>' +
+            '<th>प्रमाणपत्र ID</th><th>बच्चा (Student ID)</th><th>मॉड्यूल</th><th>पूर्णता तिथि</th><th>जारी तिथि</th><th>अधिकृत अनुमोदक</th><th>स्थिति</th>' +
+            '</tr></thead><tbody>' +
+            (A.data.certificates || []).map(function (c) {
+              return '<tr>' +
+                '<td><strong>' + esc(c.certId) + '</strong></td>' +
+                '<td>' + esc(c.childName) + '<br><span class="small muted">' + esc(c.studentId || '—') + '</span></td>' +
+                '<td>' + esc(c.moduleName || c.moduleCode) + '</td>' +
+                '<td>' + esc(A.formatDate(c.completionDate)) + '</td>' +
+                '<td>' + esc(A.formatDate(c.issueDate)) + '</td>' +
+                '<td>' + esc(c.approverName) + '</td>' +
+                '<td><span class="chip on">' + esc(c.status || 'issued') + '</span></td>' +
+              '</tr>';
+            }).join('') + '</tbody></table>'
+          : '<p class="muted">अभी कोई प्रमाणपत्र जारी नहीं हुआ। प्रमाणपत्र "उपलब्धियाँ" पेज से बनते हैं।</p>') +
+        '<p class="small muted">प्रत्येक प्रमाणपत्र ID अद्वितीय है (UJ-कोड-वर्ष-क्रम, जैसे UJ-CB-2026-0001) — डुप्लिकेट नहीं बनते। ' +
+          'सार्वजनिक QR सत्यापन अभी उपलब्ध नहीं है (ऑनलाइन पोर्टल नहीं है)।</p>' +
+      '</div>' +
+
       '<h3 class="section-title">पहचान स्वीकृति — सभी केंद्र (Identity Approval Across Centres)</h3>' +
       approvalAcrossCentresHtml(profiles) +
 
@@ -877,6 +950,88 @@
         A.toast('प्रमाणपत्र सेटिंग सहेज दी गई।');
       });
     };
+    /* हस्ताक्षर प्रबंधन */
+    el('sgAdd').onclick = function () {
+      var sigData = null;
+      A.openModal(
+        '<h3>नया हस्ताक्षरकर्ता जोड़ें</h3>' +
+        '<p class="note small">केवल वास्तविक और अधिकृत व्यक्ति का हस्ताक्षर अपलोड करें। ' +
+          'काल्पनिक हस्ताक्षर न बनाएँ। अपलोड करने के बाद "अनुमति दें" दबाना आवश्यक है।</p>' +
+        '<label class="field-label">नाम <span class="req">*</span></label>' +
+        '<input class="field" id="sgName" placeholder="जैसे: डॉ. ए. शर्मा">' +
+        '<label class="field-label">आधिकारिक पदनाम (Designation) <span class="req">*</span></label>' +
+        '<select class="field" id="sgDesig">' +
+          '<option value="Chairperson (अध्यक्ष)">Chairperson (अध्यक्ष)</option>' +
+          '<option value="President (अध्यक्ष)">President</option>' +
+          '<option value="Secretary (सचिव)">Secretary (सचिव)</option>' +
+          '<option value="Other (अन्य)">Other (अन्य)</option>' +
+        '</select>' +
+        '<label class="field-label">हस्ताक्षर छवि (Signature Image)</label>' +
+        '<div class="photo-actions">' +
+          '<input type="file" id="sgFile" accept="image/*" class="hidden-input">' +
+          '<button class="btn btn-outline" id="sgUpload">' + IC('camera') + ' हस्ताक्षर अपलोड करें</button>' +
+          '<span class="small muted" id="sgFileName">अभी कोई छवि नहीं</span>' +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn btn-ghost" id="sgCancel">रद्द करें</button>' +
+          '<button class="btn btn-primary" id="sgSave">सहेजें</button>' +
+        '</div>');
+      el('sgUpload').onclick = function () { el('sgFile').click(); };
+      el('sgFile').onchange = function (e) {
+        var f = e.target.files && e.target.files[0];
+        if (!f) return;
+        resize(f, 480).then(function (url) {
+          sigData = url;
+          el('sgFileName').textContent = 'छवि तैयार है';
+        });
+      };
+      el('sgCancel').onclick = A.closeModal;
+      el('sgSave').onclick = function () {
+        var name = el('sgName').value.trim();
+        if (name.length < 2) return A.toast('नाम लिखें।', 'err');
+        A.data.signatories = A.data.signatories || [];
+        A.data.signatories.push({
+          id: 'sg' + Date.now().toString(36),
+          name: name,
+          designation: el('sgDesig').value,
+          image: sigData,
+          approved: false,
+          approvedBy: null,
+          approvedAt: null,
+          createdAt: Date.now()
+        });
+        A.saveSignatories().then(function () {
+          A.closeModal();
+          A.toast('हस्ताक्षरकर्ता जुड़ा। प्रमाणपत्र पर दिखाने के लिए "अनुमति दें" दबाएँ।');
+          renderMaster();
+        });
+      };
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-sgtoggle]'), function (n) {
+      n.onclick = function () {
+        var id = n.getAttribute('data-sgtoggle');
+        (A.data.signatories || []).forEach(function (sg) {
+          if (sg.id !== id) return;
+          sg.approved = !sg.approved;
+          sg.approvedBy = sg.approved ? A.masterName() : null;
+          sg.approvedAt = sg.approved ? Date.now() : null;
+        });
+        A.saveSignatories().then(function () {
+          A.toast('हस्ताक्षर अनुमति बदल दी गई।');
+          renderMaster();
+        });
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-sgdel]'), function (n) {
+      n.onclick = function () {
+        var id = n.getAttribute('data-sgdel');
+        A.data.signatories = (A.data.signatories || []).filter(function (sg) { return sg.id !== id; });
+        A.saveSignatories().then(function () {
+          A.toast('हस्ताक्षरकर्ता हटा दिया गया।');
+          renderMaster();
+        });
+      };
+    });
     /* सभी केंद्र — निर्णय बदलें/रद्द करें (कारण अनिवार्य) */
     Array.prototype.forEach.call(document.querySelectorAll('[data-ovr]'), function (n) {
       n.onclick = function () {
@@ -1764,12 +1919,14 @@
         verification_submitted: 'शिक्षक ने भौतिक दस्तावेज़ जाँच की पुष्टि भेजी',
         approved: 'केंद्र व्यवस्थापक ने स्वीकृत (APPROVED) किया',
         not_approved: 'केंद्र व्यवस्थापक ने अस्वीकृत (NOT APPROVED) किया',
+        returned_for_reverification: 'पुनः सत्यापन के लिए लौटाया गया (Re-verification requested)',
         master_override_approved: 'मास्टर व्यवस्थापक ने स्वीकृत किया (override)',
-        master_override_not_approved: 'मास्टर व्यवस्थापक ने अस्वीकृत/रद्द किया (override)'
+        master_override_not_approved: 'मास्टर व्यवस्थापक ने अस्वीकृत/रद्द किया (override)',
+        master_override_pending: 'मास्टर व्यवस्थापक ने निर्णय रद्द कर फिर से लंबित किया (override)'
       };
       return '<li><span class="tick">' + IC(h.action.indexOf('approved') > -1 && h.action !== 'not_approved' ? 'check' : 'clock') + '</span>' +
         '<div><strong>' + esc(labels[h.action] || h.action) + '</strong><br>' +
-        '<span class="small muted">' + esc(h.role) + ' · ' + esc(h.by) + ' · ' + esc(A.formatDate(h.at)) + '</span>' +
+        '<span class="small muted">' + esc(h.role) + ' · ' + esc(h.by) + (h.byId ? ' (ID: ' + esc(h.byId) + ')' : '') + ' · ' + esc(A.formatDate(h.at)) + '</span>' +
         (h.reason ? '<br><span class="small">कारण: ' + esc(h.reason) + '</span>' : '') + '</div></li>';
     }).join('');
 
@@ -1777,15 +1934,17 @@
     return '<div class="card consent-card">' +
       '<div class="consent-grid">' +
         '<div><span class="muted small">वर्तमान स्थिति</span><br>' + identityChip(p) + '</div>' +
+        '<div><span class="muted small">छात्र ID (स्थायी)</span><br><strong>' + esc(p.studentId || '—') + '</strong></div>' +
         '<div><span class="muted small">शिक्षक सत्यापन</span><br>' +
           (idn.stage === 'verified'
             ? '<span class="chip on">जाँच की पुष्टि प्राप्त</span>'
             : '<span class="chip off">अभी नहीं</span>') + '</div>' +
-        '<div><span class="muted small">सत्यापित किसने (Teacher ID)</span><br>' + esc(idn.verifiedByName || '—') + '</div>' +
-        '<div><span class="muted small">सत्यापन दिनांक</span><br>' + esc(idn.verifiedAt ? A.formatDate(idn.verifiedAt) : '—') + '</div>' +
+        '<div><span class="muted small">सत्यापित किसने (Teacher ID / नाम)</span><br>' +
+          esc(idn.verifiedByName || '—') + (idn.verifiedById ? ' <span class="small muted">(ID: ' + esc(idn.verifiedById) + ')</span>' : '') + '</div>' +
+        '<div><span class="muted small">सत्यापन दिनांक-समय</span><br>' + esc(idn.verifiedAt ? A.formatDate(idn.verifiedAt) : '—') + '</div>' +
         '<div><span class="muted small">सत्यापन पुष्टि</span><br><span class="small">' + esc(idn.verificationNote || '—') + '</span></div>' +
-        '<div><span class="muted small">निर्णय (Reviewed by)</span><br>' + esc(idn.reviewedBy || '—') + '</div>' +
-        '<div><span class="muted small">निर्णय दिनांक</span><br>' + esc(idn.reviewedAt ? A.formatDate(idn.reviewedAt) : '—') + '</div>' +
+        '<div><span class="muted small">निर्णय (Admin ID / नाम)</span><br>' + esc(idn.reviewedBy || '—') + (idn.reviewedById ? ' <span class="small muted">(ID: ' + esc(idn.reviewedById) + ')</span>' : '') + '</div>' +
+        '<div><span class="muted small">निर्णय दिनांक-समय</span><br>' + esc(idn.reviewedAt ? A.formatDate(idn.reviewedAt) : '—') + '</div>' +
         '<div><span class="muted small">आंतरिक कारण</span><br><span class="small">' + esc(idn.reason || '—') + '</span></div>' +
       '</div>' +
       '<p class="note small">नोट: पहचान दस्तावेज़ का कोई नंबर, चित्र या स्कैन यहाँ संग्रहित नहीं होता — ' +
@@ -1973,17 +2132,40 @@
     var idApproveBtn = el('idApprove');
     if (idApproveBtn) {
       idApproveBtn.onclick = function () {
-        decideIdentity(p, 'approved', el('idReason').value.trim(), 'Centre Administrator');
-        A.toast('प्रोफ़ाइल स्वीकृत (APPROVED) कर दी गई।');
-        renderChild(id);
+        decideIdentity(p, 'approved', el('idReason').value.trim(), 'Centre Administrator').then(function () {
+          A.toast('प्रोफ़ाइल स्वीकृत (APPROVED) कर दी गई।');
+          renderChild(id);
+        }).catch(function (e) {
+          if (e && e.message === 'SELF_APPROVAL') {
+            A.toast('आप स्वयं सत्यापन देने वाले हैं — कोई अन्य व्यवस्थापक स्वीकृति दें।', 'err');
+          } else {
+            A.toast('निर्णय दर्ज नहीं हो सका।', 'err');
+          }
+        });
       };
     }
     var idRejectBtn = el('idReject');
     if (idRejectBtn) {
       idRejectBtn.onclick = function () {
-        decideIdentity(p, 'not_approved', el('idReason').value.trim(), 'Centre Administrator');
-        A.toast('प्रोफ़ाइल अस्वीकृत (NOT APPROVED) दर्ज की गई।');
-        renderChild(id);
+        decideIdentity(p, 'not_approved', el('idReason').value.trim(), 'Centre Administrator').then(function () {
+          A.toast('प्रोफ़ाइल अस्वीकृत (NOT APPROVED) दर्ज की गई।');
+          renderChild(id);
+        }).catch(function (e) {
+          if (e && e.message === 'SELF_APPROVAL') {
+            A.toast('आप स्वयं सत्यापन देने वाले हैं — कोई अन्य व्यवस्थापक निर्णय दें।', 'err');
+          } else {
+            A.toast('निर्णय दर्ज नहीं हो सका।', 'err');
+          }
+        });
+      };
+    }
+    var idReturnBtn = el('idReturn');
+    if (idReturnBtn) {
+      idReturnBtn.onclick = function () {
+        returnForReverification(p, el('idReason') ? el('idReason').value.trim() : '').then(function () {
+          A.toast('प्रोफ़ाइल पुनः सत्यापन के लिए लौटा दी गई।');
+          renderChild(id);
+        });
       };
     }
     var idOverrideBtn = el('idOverride');
