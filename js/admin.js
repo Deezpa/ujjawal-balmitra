@@ -117,6 +117,12 @@
     idn.reviewedAt = Date.now();
     idn.reason = reason || '';
     pushIdentityHistory(p, decision === 'approved' ? 'approved' : 'not_approved', reason, roleLabel || 'Centre Administrator');
+    global.Skills.pushAudit(global.App.data, {
+      action: 'identity_' + decision, studentId: p.studentId || p.id,
+      actorId: approverId, actorRole: roleLabel || 'Centre Administrator',
+      prevStatus: idn.status, newStatus: decision, reason: reason || ''
+    });
+    global.App.saveAuditLog();
     return global.App.saveProfiles();
   }
 
@@ -135,7 +141,7 @@
     return A.saveProfiles();
   }
 
-  /* मास्टर व्यवस्थापक: निर्णय बदल सकती हैं / रद्द कर सकती हैं (कारण सहित) */
+  /* मास्टर व्यवस्थापक: निर्णय बदल सकती हैं / रद्द (REVOKED) कर सकती हैं (कारण सहित) */
   function overrideIdentity(p, decision, reason) {
     var idn = ensureIdentity(p);
     idn.status = decision;
@@ -144,6 +150,12 @@
     idn.reviewedAt = Date.now();
     idn.reason = reason || '';
     pushIdentityHistory(p, 'master_override_' + decision, reason, 'Master Administrator', global.App.masterName());
+    global.Skills.pushAudit(global.App.data, {
+      action: 'identity_override_' + decision, studentId: p.studentId || p.id,
+      actorId: global.App.masterName(), actorRole: 'Master Administrator',
+      prevStatus: idn.status, newStatus: decision, reason: reason || ''
+    });
+    global.App.saveAuditLog();
     return global.App.saveProfiles();
   }
 
@@ -388,9 +400,10 @@
         '<td>' + sessions.length + '</td>' +
         '<td>' + identityChip(p) + '</td>' +
         '<td class="row-actions tight">' +
-          '<button class="btn btn-outline small-btn" data-session="' + esc(p.id) + '">सत्र दर्ज करें</button>' +
+          '<button class="btn btn-outline small-btn" data-session="' + esc(p.id) + '">सत्र दर्ज</button>' +
+          '<button class="btn btn-primary small-btn" data-skills="' + esc(p.id) + '">कौशल</button>' +
           (A.identityStatus(p).key === 'pending_verification'
-            ? '<button class="btn btn-green small-btn" data-verify="' + esc(p.id) + '">पहचान सत्यापन भेजें</button>'
+            ? '<button class="btn btn-green small-btn" data-verify="' + esc(p.id) + '">पहचान सत्यापन</button>'
             : '') +
         '</td>' +
       '</tr>';
@@ -486,6 +499,15 @@
             renderTeacherPanel();
           });
         };
+      };
+    });
+
+    /* शिक्षक: कौशल स्थिति दर्ज/सत्यापित (केवल असाइन किए बच्चे, केवल पूर्ण कौशल सत्यापित) */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-skills]'), function (n) {
+      n.onclick = function () {
+        var child = A.getProfile(n.getAttribute('data-skills'));
+        if (!child) return;
+        skillPanelModal(child, t, function () { renderTeacherPanel(); });
       };
     });
 
@@ -921,6 +943,10 @@
           'सार्वजनिक QR सत्यापन अभी उपलब्ध नहीं है (ऑनलाइन पोर्टल नहीं है)।</p>' +
       '</div>' +
 
+      '<h3 class="section-title">प्रमाणपत्र शासन दृश्य (Certification Governance View)</h3>' +
+      renderGovernanceSection(profiles) +
+      renderSkillRegistrySection() +
+
       '<h3 class="section-title">पहचान स्वीकृति — सभी केंद्र (Identity Approval Across Centres)</h3>' +
       approvalAcrossCentresHtml(profiles) +
 
@@ -947,9 +973,76 @@
     el('msCertReq').onchange = function () {
       A.data.settings.requireApprovalForCertificate = el('msCertReq').checked;
       A.saveSettings().then(function () {
+        global.Skills.pushAudit(A.data, {
+          action: 'certificate_policy_change', actorId: A.masterName(),
+          actorRole: 'Master Administrator',
+          reason: 'प्रमाणपत्र-सेटिंग: ' + (el('msCertReq').checked ? 'पहचान अनिवार्य' : 'पहचान वैकल्पिक')
+        });
+        A.saveAuditLog();
         A.toast('प्रमाणपत्र सेटिंग सहेज दी गई।');
       });
     };
+    /* कौशल रजिस्टर कॉन्फ़िगरेशन सहेजें */
+    el('skillCfgSave').onclick = function () {
+      A.data.skillConfig = A.data.skillConfig || {};
+      global.Skills.REGISTRY.forEach(function (sk) {
+        var nameEl = document.querySelector('[data-sname="' + sk.id + '"]');
+        var mandEl = document.querySelector('[data-smand="' + sk.id + '"]');
+        var actEl = document.querySelector('[data-sactive="' + sk.id + '"]');
+        if (!nameEl) return;
+        A.data.skillConfig[sk.id] = {
+          name: nameEl.value.trim() || sk.name,
+          mandatory: mandEl.value === 'yes',
+          active: actEl.value === 'yes'
+        };
+      });
+      A.saveSkillConfig().then(function () {
+        A.applySkillConfig();
+        A.toast('कौशल रजिस्टर सहेज दिया गया (IDs अपरिवर्तित)।');
+        renderMaster();
+      });
+    };
+    /* पुनः-जारीकरण (केवल मास्टर, कारण अनिवार्य) */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-reissue]'), function (n) {
+      n.onclick = function () {
+        var oldCertId = n.getAttribute('data-reissue');
+        var old = null;
+        (A.data.certificates || []).forEach(function (c) { if (c.certId === oldCertId) old = c; });
+        if (!old) return A.toast('प्रमाणपत्र नहीं मिला।', 'err');
+        A.openModal(
+          '<h3>प्रमाणपत्र पुनः-जारीकरण (Authorised Reissue)</h3>' +
+          '<p class="muted">पुराना: <strong>' + esc(old.certId) + '</strong> — यह "superseded" चिह्नित होगा; नई अलग ID बनेगी।</p>' +
+          '<label class="field-label">कारण (अनिवार्य — दस्तावेज़ीकरण)</label>' +
+          '<input class="field" id="reReason" placeholder="जैसे: प्रमाणपत्र क्षतिग्रस्त — नई कॉपी आवश्यक">' +
+          '<div class="modal-actions">' +
+            '<button class="btn btn-ghost" id="reCancel">रद्द करें</button>' +
+            '<button class="btn btn-primary" id="reOk">पुनः-जारी करें</button>' +
+          '</div>');
+        el('reCancel').onclick = A.closeModal;
+        el('reOk').onclick = function () {
+          var reason = el('reReason').value.trim();
+          if (reason.length < 3) return A.toast('कारण अनिवार्य है।', 'err');
+          var p = A.getProfile(old.childId);
+          var mod = C.moduleById(old.moduleId);
+          if (!p || !mod) return A.toast('रिकॉर्ड अधूरा है।', 'err');
+          old.status = 'superseded';
+          old.supersededAt = Date.now();
+          old.supersededReason = reason;
+          var rec = A.reissueCertificate(p, mod, reason);
+          if (!rec) return A.toast('पात्रता पूरी नहीं — पुनः-जारी असंभव।', 'err');
+          global.Skills.pushAudit(A.data, {
+            action: 'certificate_reissue', studentId: old.studentId, moduleId: old.moduleId,
+            certId: rec.certId, actorId: A.masterName(), actorRole: 'Master Administrator',
+            prevStatus: 'issued', newStatus: 'reissued', reason: reason
+          });
+          A.saveCertificates().then(function () { return A.saveAuditLog(); }).then(function () {
+            A.closeModal();
+            A.toast('पुनः-जारी हुआ: ' + rec.certId);
+            renderMaster();
+          });
+        };
+      };
+    });
     /* हस्ताक्षर प्रबंधन */
     el('sgAdd').onclick = function () {
       var sigData = null;
@@ -1055,7 +1148,7 @@
           '<label class="field-label">नया निर्णय</label>' +
           '<select class="field" id="ovrDecision">' +
             '<option value="approved">APPROVED (स्वीकृत)</option>' +
-            '<option value="not_approved">NOT APPROVED (अस्वीकृत/रद्द)</option>' +
+            '<option value="not_approved">NOT APPROVED (अस्वीकृत)</option><option value="revoked">REVOKED (रद्द — पहले स्वीकृति रद्द)</option>' +
             '<option value="pending">Pending (फिर से लंबित)</option>' +
           '</select>' +
           '<label class="field-label">कारण (दस्तावेज़ीकरण हेतु अनिवार्य)</label>' +
@@ -1824,6 +1917,196 @@
     };
   }
 
+  /* शिक्षक कौशल पैनल — स्थिति दर्ज (INTRODUCED/PRACTISED/COMPLETED) + सत्यापन */
+  function skillPanelModal(child, teacher, refresh) {
+    var A = global.App;
+    var S = global.Skills;
+    var assigned = !child.teacherId || child.teacherId === teacher.id;
+    var centreMismatch = !!(teacher.centreId && child.centreId && teacher.centreId !== child.centreId);
+
+    function rows() {
+      return S.REGISTRY.filter(function (sk) { return sk.active; }).map(function (sk) {
+        var rec = S.skillRecord(child, sk.id);
+        var hi = S.STATUS_HI[rec.status] || rec.status;
+        var canVerify = rec.status === 'COMPLETED' && assigned && !centreMismatch;
+        return '<div class="skill-row">' +
+          '<div class="grow"><strong>' + esc(sk.name) + '</strong> <span class="small muted">' + esc(sk.id) + '</span>' +
+          '<br><span class="small muted">' + esc(sk.moduleId) + (sk.mandatory ? ' · अनिवार्य' : ' · वैकल्पिक') + '</span>' +
+          '<br><span class="skill-status st-' + rec.status + '">' + hi + '</span>' +
+          (rec.requiresVerification && rec.status !== 'VERIFIED' ? ' <span class="chip off tiny">सत्यापन बाकी</span>' : '') +
+          '</div>' +
+          '<div class="row-actions tight">' +
+            (rec.status === 'NOT_STARTED' ? '<button class="btn btn-outline small-btn" data-sk="' + sk.id + '" data-to="INTRODUCED">परिचित</button>' : '') +
+            ((rec.status === 'NOT_STARTED' || rec.status === 'INTRODUCED') ? '<button class="btn btn-outline small-btn" data-sk="' + sk.id + '" data-to="PRACTISED">अभ्यास</button>' : '') +
+            (rec.status !== 'COMPLETED' && rec.status !== 'VERIFIED' ? '<button class="btn btn-green small-btn" data-sk="' + sk.id + '" data-to="COMPLETED">पूर्ण</button>' : '') +
+            (canVerify ? '<button class="btn btn-primary small-btn" data-sk="' + sk.id + '" data-to="VERIFIED">सत्यापित करें</button>' : '') +
+            (rec.status === 'VERIFIED' ? '<span class="chip on">सत्यापित ✓</span>' : '') +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+
+    A.openModal(
+      '<h3>कौशल स्थिति — ' + esc(child.name) + '</h3>' +
+      '<p class="muted small">छात्र ID: ' + esc(child.studentId || '—') + ' · शिक्षक: ' + esc(teacher.name) + '</p>' +
+      (assigned && !centreMismatch ? '' :
+        '<p class="note">⚠️ ' + (centreMismatch ? 'यह बच्चा दूसरे केंद्र का है — सत्यापन अनुमत नहीं।' : 'यह बच्चा आपको असाइन नहीं है — सत्यापन अनुमत नहीं।') + '</p>') +
+      '<label class="field-label">शिक्षक टिप्पणी / अवलोकन</label>' +
+      '<input class="field" id="skObs" placeholder="जैसे: माउस अभ्यास स्वयं किया">' +
+      '<div class="skill-list">' + rows() + '</div>' +
+      '<p class="note small">नियम: VERIFIED केवल COMPLETED कौशल पर — और केवल बच्चे को असाइन किए शिक्षक द्वारा। ' +
+        'हर बदलाव इतिहास में दर्ज होता है (पुराना इतिहास मिटता नहीं)।</p>' +
+      '<div class="modal-actions">' +
+        '<button class="btn btn-primary" id="skClose">बंद करें</button>' +
+      '</div>');
+
+    el('skClose').onclick = function () {
+      A.closeModal();
+      if (refresh) refresh();
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-sk]'), function (n) {
+      n.onclick = function () {
+        var skillId = n.getAttribute('data-sk');
+        var to = n.getAttribute('data-to');
+        var obs = el('skObs').value.trim();
+        var r = S.setSkillStatus(child, skillId, to, {
+          role: 'Teacher',
+          id: teacher.id,
+          name: teacher.name,
+          assigned: assigned,
+          centreMismatch: centreMismatch,
+          centreId: teacher.centreId || (A.data.settings && A.data.settings.labName) || '',
+          observation: obs
+        });
+        if (!r.ok) {
+          A.toast(r.reason, 'err');
+          return;
+        }
+        S.pushAudit(A.data, {
+          action: to === 'VERIFIED' ? 'skill_verified' : 'skill_status_change',
+          studentId: child.studentId || child.id,
+          moduleId: (S.skillById(skillId) || {}).moduleId,
+          skillId: skillId,
+          actorId: teacher.id,
+          actorRole: 'Teacher',
+          prevStatus: r.prev,
+          newStatus: r.now,
+          observation: obs
+        });
+        A.saveProfiles().then(function () { return A.saveAuditLog(); }).then(function () {
+          A.toast('कौशल स्थिति दर्ज: ' + (S.STATUS_HI[to] || to));
+          A.openModalClose ? null : null;
+          skillPanelModal(child, teacher, refresh);
+        });
+      };
+    });
+  }
+
+  /* ============ प्रमाणपत्र शासन (Governance) — स्थिति गणना ============ */
+  function governanceRow(p, mod) {
+    var A = global.App;
+    var S = global.Skills;
+    var elig = A.checkEligibility ? null : null;
+    var evalRes = S.evaluateEligibility({
+      profile: p, moduleId: mod.id, settings: A.data.settings, teachers: A.data.teachers || []
+    });
+    var d = evalRes.detail;
+    var cert = null;
+    (A.data.certificates || []).forEach(function (c) {
+      if (c.childId === p.id && c.moduleId === mod.id && c.status !== 'superseded') cert = c;
+    });
+    var status, statusLabel;
+    if (cert) {
+      status = 'ISSUED'; statusLabel = 'जारी (ISSUED)';
+    } else if (evalRes.eligible) {
+      status = 'ELIGIBLE'; statusLabel = 'पात्र (ELIGIBLE)';
+    } else if ((A.data.settings && A.data.settings.requireApprovalForCertificate) && (p.identity && p.identity.status) !== 'approved') {
+      status = 'PENDING_IDENTITY_APPROVAL'; statusLabel = 'पहचान स्वीकृति बाकी';
+    } else if (d.unverifiedSkills.length) {
+      status = 'PENDING_VERIFICATION'; statusLabel = 'सत्यापन बाकी';
+    } else if (d.incompleteSkills.length) {
+      var anyProgress = p.skills && Object.keys(p.skills).some(function (k) {
+        return p.skills[k] && p.skills[k].status !== 'NOT_STARTED';
+      });
+      status = anyProgress ? 'IN_PROGRESS' : 'NOT_STARTED';
+      statusLabel = anyProgress ? 'प्रगति में (IN_PROGRESS)' : 'शुरू नहीं (NOT_STARTED)';
+    } else {
+      status = 'BLOCKED'; statusLabel = 'अवरुद्ध (BLOCKED)';
+    }
+    return {
+      evalRes: evalRes, cert: cert, status: status, statusLabel: statusLabel,
+      mandatoryTotal: d.mandatoryTotal, verifiedCount: d.verifiedCount,
+      incomplete: d.incompleteSkills, unverified: d.unverifiedSkills
+    };
+  }
+
+  function renderGovernanceSection(profiles) {
+    var A = global.App;
+    var rows = [];
+    profiles.forEach(function (p) {
+      C.modules.forEach(function (mod) {
+        var g = governanceRow(p, mod);
+        rows.push('<tr>' +
+          '<td><strong>' + esc(p.studentId || '—') + '</strong></td>' +
+          '<td>' + esc(p.name) + '</td>' +
+          '<td>' + esc((A.data.settings && A.data.settings.labName) || 'यह केंद्र') + '</td>' +
+          '<td>' + esc(mod.title) + '</td>' +
+          '<td>' + g.mandatoryTotal + '</td>' +
+          '<td>' + g.verifiedCount + '</td>' +
+          '<td>' + (g.incomplete.length ? '<span class="chip off">' + esc(g.incomplete.join(', ')) + '</span>' : '—') + '</td>' +
+          '<td>' + (g.unverified.length ? '<span class="chip off">' + esc(g.unverified.join(', ')) + '</span>' : '—') + '</td>' +
+          '<td>' + esc(A.identityStatus(p).label) + '</td>' +
+          '<td><span class="chip ' + (g.status === 'ELIGIBLE' || g.status === 'ISSUED' ? 'on' : 'off') + '">' + esc(g.statusLabel) + '</span></td>' +
+          '<td><span class="small">' + esc(g.evalRes.reasons.join('; ') || '—') + '</span></td>' +
+          '<td>' + (g.cert ? esc(g.cert.certId) + ' <span class="small muted">' + esc(g.cert.status) + '</span>' : '—') + '</td>' +
+          '<td>' + (g.cert
+            ? '<button class="btn btn-outline small-btn" data-reissue="' + esc(g.cert.certId) + '">पुनः-जारी</button>'
+            : '') + '</td>' +
+        '</tr>');
+      });
+    });
+    return '<h3 class="section-title">प्रमाणपत्र शासन दृश्य (Certification Governance View)</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr>' +
+      '<th>छात्र ID</th><th>बच्चा</th><th>केंद्र</th><th>मॉड्यूल</th><th>अनिवार्य</th><th>सत्यापित</th>' +
+      '<th>अपूर्ण कौशल</th><th>असत्यापित</th><th>पहचान</th><th>पात्रता स्थिति</th><th>कारण</th><th>प्रमाणपत्र</th><th>कार्य</th>' +
+      '</tr></thead><tbody>' + (rows.join('') || '<tr><td colspan="13">कोई रिकॉर्ड नहीं</td></tr>') + '</tbody></table>' +
+      '<p class="small muted">यह दृश्य केवल समीक्षा के लिए है — पात्रता केंद्रीय इंजन तय करता है। ' +
+      'स्थितियाँ: NOT_STARTED · IN_PROGRESS · PENDING_VERIFICATION · PENDING_IDENTITY_APPROVAL · ELIGIBLE · ISSUED · BLOCKED</p></div>';
+  }
+
+  function renderSkillRegistrySection() {
+    var S = global.Skills;
+    var cfg = global.App.data.skillConfig || {};
+    var rows = S.REGISTRY.map(function (sk) {
+      var c = cfg[sk.id] || {};
+      var name = c.name || sk.name;
+      var mandatory = (typeof c.mandatory === 'boolean') ? c.mandatory : sk.mandatory;
+      var active = (typeof c.active === 'boolean') ? c.active : sk.active;
+      return '<tr>' +
+        '<td><strong>' + esc(sk.id) + '</strong><br><span class="small muted">स्थायी</span></td>' +
+        '<td><input class="field" value="' + esc(name) + '" data-sname="' + esc(sk.id) + '"></td>' +
+        '<td>' + esc(sk.moduleId) + '</td>' +
+        '<td><span class="small">' + esc(c.objective || sk.objective) + '</span></td>' +
+        '<td><select class="field" data-smand="' + esc(sk.id) + '">' +
+          '<option value="yes"' + (mandatory ? ' selected' : '') + '>अनिवार्य</option>' +
+          '<option value="no"' + (!mandatory ? ' selected' : '') + '>वैकल्पिक</option>' +
+        '</select></td>' +
+        '<td><select class="field" data-sactive="' + esc(sk.id) + '">' +
+          '<option value="yes"' + (active ? ' selected' : '') + '>सक्रिय</option>' +
+          '<option value="no"' + (!active ? ' selected' : '') + '>निष्क्रिय</option>' +
+        '</select></td>' +
+        '<td class="small muted">' + esc(sk.activityIds.join(', ')) + '</td>' +
+      '</tr>';
+    }).join('');
+    return '<h3 class="section-title">कौशल रजिस्टर (Skill Registry — कॉन्फ़िगरेशन)</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr>' +
+      '<th>Skill ID (स्थायी)</th><th>नाम</th><th>मॉड्यूल</th><th>उद्देश्य</th><th>अनिवार्यता</th><th>स्थिति</th><th>गतिविधि मैपिंग</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="small muted">Skill IDs स्थायी हैं — नाम/उद्देश्य/अनिवार्यता बदल सकते हैं, IDs कभी नहीं। ' +
+      'पाठ्यक्रम यहाँ से समायोजित करें।</p>' +
+      '<div class="row-actions tight"><button class="btn btn-primary" id="skillCfgSave">कौशल सेटिंग सहेजें</button></div></div>';
+  }
+
   function renderChildren() {
     var all = global.App.data.profiles;
     var rows = all.map(function (p) {
@@ -2177,7 +2460,7 @@
           '<label class="field-label">नया निर्णय</label>' +
           '<select class="field" id="ovDecision">' +
             '<option value="approved">APPROVED (स्वीकृत)</option>' +
-            '<option value="not_approved">NOT APPROVED (अस्वीकृत/रद्द)</option>' +
+            '<option value="not_approved">NOT APPROVED (अस्वीकृत)</option><option value="revoked">REVOKED (रद्द — पहले स्वीकृति रद्द)</option>' +
             '<option value="pending">Pending (फिर से लंबित)</option>' +
           '</select>' +
           '<label class="field-label">कारण (दस्तावेज़ीकरण हेतु अनिवार्य)</label>' +

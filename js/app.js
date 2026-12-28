@@ -97,9 +97,18 @@
       return Store.get('certificates', []);
     }).then(function (ce) {
       data.certificates = ce || [];
+      return Store.get('skillConfig', null);
+    }).then(function (sc) {
+      data.skillConfig = sc || {};
+      return Store.get('auditLog', []);
+    }).then(function (al) {
+      data.auditLog = al || [];
+      applySkillConfig();
       return migrateData();
     }).then(function () {
       return ensureMasterDefault();
+    }).then(function () {
+      return migrateSkillData();
     }).then(function () {
       return data;
     });
@@ -635,6 +644,36 @@
     var pr = ensureProgress(p, moduleId);
     if (!pr.activities[activityId]) pr.activities[activityId] = Date.now();
     p.updatedAt = Date.now();
+    /* कौशल रिकॉर्ड — गतिविधि प्रमाण से COMPLETED (सत्यापन शिक्षक करेगा) */
+    var S = global.Skills;
+    if (S && S.ACTIVITY_SKILL_MAP[activityId]) {
+      S.ACTIVITY_SKILL_MAP[activityId].forEach(function (skillId) {
+        var rec = S.skillRecord(p, skillId);
+        if (rec.status !== 'VERIFIED') {
+          var r = S.setSkillStatus(p, skillId, 'COMPLETED', {
+            role: 'System', id: 'system', sessionRef: 'activity:' + activityId,
+            observation: 'गतिविधि पूर्ण: ' + activityId
+          });
+          if (r.ok) {
+            S.pushAudit(data, {
+              action: 'skill_status_change', studentId: p.studentId || p.id,
+              moduleId: moduleId, skillId: skillId,
+              actorId: 'system', actorRole: 'System',
+              prevStatus: r.prev, newStatus: r.now,
+              observation: 'गतिविधि ' + activityId + ' पूर्ण'
+            });
+          }
+        }
+      });
+    }
+    /* मॉड्यूल पूर्णता — कौशल-रिकॉर्ड से व्युत्पन्न */
+    if (S) {
+      var derived = S.deriveModuleCompletion(p, moduleId);
+      if (derived && !pr.completed) {
+        pr.completed = true;
+        pr.completedAt = Date.now();
+      }
+    }
     saveProfiles();
     if (milestone) grantMilestone(milestone);
   }
@@ -1015,6 +1054,9 @@
     if (idn.status === 'approved') {
       return { key: 'approved', label: 'Approved', hindi: 'स्वीकृत', tick: true };
     }
+    if (idn.status === 'revoked') {
+      return { key: 'revoked', label: 'Revoked', hindi: 'रद्द', tick: false };
+    }
     if (idn.status === 'not_approved') {
       return { key: 'not_approved', label: 'Not Approved', hindi: 'अस्वीकृत', tick: false };
     }
@@ -1306,7 +1348,59 @@
   /* प्रमाणपत्र — पहचान स्वीकृति से अलग; मास्टर सेटिंग से अनिवार्य किया जा सकता है
      हर अध्याय का अलग प्रमाणपत्र (A4 लैंडस्केप, प्रिंट/PDF) */
   function certModuleCode(moduleId) {
-    return moduleId === 'computer' ? 'CB' : (moduleId === 'mobile' ? 'RM' : 'DS');
+    /* v1.9 audit सुधार: Mobile Handling = MH (पुराने RM रिकॉर्ड यथावत) */
+    return moduleId === 'computer' ? 'CB' : (moduleId === 'mobile' ? 'MH' : 'DS');
+  }
+
+  /* पुनः-जारीकरण — केवल मास्टर, स्पष्ट कारण सहित; पुराना रिकॉर्ड 'superseded' */
+  function reissueCertificate(p, mod, reason) {
+    if (state.teacherId) return null;
+    var elig = checkEligibility(p, mod.id);
+    if (!elig.eligible) return null;
+    if (!data.certificates) data.certificates = [];
+    var code = certModuleCode(mod.id);
+    var year = new Date().getFullYear();
+    var maxSeq = 0;
+    data.certificates.forEach(function (c) {
+      if (c.moduleCode === code && c.year === year && c.seq > maxSeq) maxSeq = c.seq;
+    });
+    var next = maxSeq + 1;
+    function fmtSeq(n) { var s = String(n); while (s.length < 4) s = '0' + s; return s; }
+    while (data.certificates.some(function (c) {
+      return c.certId === 'UJ-' + code + '-' + year + '-' + fmtSeq(next);
+    })) { next++; }
+    var idn = identityOf(p);
+    var rec = {
+      certId: 'UJ-' + code + '-' + year + '-' + fmtSeq(next),
+      childId: p.id,
+      studentId: p.studentId || '',
+      childName: p.name,
+      moduleId: mod.id,
+      moduleCode: code,
+      moduleName: mod.titleEn || mod.title,
+      year: year,
+      seq: next,
+      completionDate: (p.progress && p.progress[mod.id] && p.progress[mod.id].completedAt) || Date.now(),
+      issueDate: Date.now(),
+      approverId: state.adminId || 'primary',
+      approverName: masterName(),
+      status: 'reissued',
+      reissueReason: reason || ''
+    };
+    data.certificates.push(rec);
+    saveCertificates();
+    return rec;
+  }
+
+  /* पात्रता — केवल केंद्रीय इंजन से (UI-फ़्लैग/module-flag पर भरोसा नहीं) */
+  function checkEligibility(p, moduleId) {
+    var S = global.Skills;
+    return S.evaluateEligibility({
+      profile: p,
+      moduleId: moduleId,
+      settings: data.settings,
+      teachers: data.teachers || []
+    });
   }
 
   /* प्रमाणपत्र जारी करने का रजिस्टर — अद्वितीय ID, कोई डुप्लिकेट नहीं
@@ -1315,13 +1409,93 @@
     return Store.set('certificates', data.certificates || []);
   }
 
+  function saveSkillConfig() {
+    return Store.set('skillConfig', data.skillConfig || {});
+  }
+
+  function saveAuditLog() {
+    return Store.set('auditLog', data.auditLog || []);
+  }
+
+  /* ============ कौशल डेटा सुरक्षित माइग्रेशन (Phase 1) ============
+     - मौजूदा गतिविधि-प्रगति को कौशलों से जोड़ा जाता है
+     - पुरानी गतिविधि पूर्ण हो तो कौशल = COMPLETED (प्रमाण के आधार पर)
+     - कभी भी स्वतः VERIFIED नहीं — जहाँ शिक्षक-सत्यापन का प्रमाण नहीं,
+       वहाँ कौशल "सत्यापन बाकी" चिह्नित रहता है
+     - कुछ मिटाया नहीं जाता; दोहराने योग्य (idempotent) */
+  /* कौशल रजिस्टर कॉन्फ़िगरेशन — केवल नाम/अनिवार्यता/सक्रियता बदलती है,
+     Skill IDs कभी नहीं बदलते (स्थायी) */
+  function applySkillConfig() {
+    var S = global.Skills;
+    var cfg = data.skillConfig || {};
+    S.REGISTRY.forEach(function (sk) {
+      var c = cfg[sk.id];
+      if (!c) return;
+      if (c.name) sk.name = c.name;
+      if (typeof c.mandatory === 'boolean') sk.mandatory = c.mandatory;
+      if (typeof c.active === 'boolean') sk.active = c.active;
+      if (c.objective) sk.objective = c.objective;
+    });
+  }
+
+  function migrateSkillData() {
+    var changed = false;
+    var S = global.Skills;
+    data.profiles.forEach(function (p) {
+      /* पुराने रिकॉर्ड की तारीख़ें (गतिविधि प्रमाण) */
+      var activityDates = {};
+      Object.keys(p.progress || {}).forEach(function (mid) {
+        var acts = (p.progress[mid] || {}).activities || {};
+        Object.keys(acts).forEach(function (aid) {
+          var ts = acts[aid];
+          activityDates[aid] = typeof ts === 'number' ? ts : (p.updatedAt || Date.now());
+        });
+      });
+      Object.keys(S.ACTIVITY_SKILL_MAP).forEach(function (aid) {
+        if (!activityDates[aid]) return;
+        S.ACTIVITY_SKILL_MAP[aid].forEach(function (skillId) {
+          var rec = S.skillRecord(p, skillId);
+          if (rec.status === 'NOT_STARTED') {
+            rec.status = 'COMPLETED';
+            rec.learningDate = rec.learningDate || activityDates[aid];
+            rec.sessionRef = rec.sessionRef || ('activity:' + aid);
+            rec.requiresVerification = true;
+            rec.history.push({
+              at: Date.now(),
+              from: 'NOT_STARTED',
+              to: 'COMPLETED',
+              actorId: 'migration-v1.10',
+              actorRole: 'System',
+              observation: 'गतिविधि रिकॉर्ड से मैप — शिक्षक सत्यापन बाकी',
+              reason: 'migration'
+            });
+            changed = true;
+          }
+        });
+      });
+    });
+    return changed ? saveProfiles() : Promise.resolve();
+  }
+
   function issueCertificate(p, mod) {
     if (!data.certificates) data.certificates = [];
     var existing = null;
     data.certificates.forEach(function (c) {
-      if (c.childId === p.id && c.moduleId === mod.id) existing = c;
+      if (c.childId === p.id && c.moduleId === mod.id && c.status !== 'superseded') existing = c;
     });
     if (existing) return existing;
+    /* स्वतंत्र अधिकार + पात्रता जाँच — जारी करने से ठीक पहले दोबारा */
+    if (state.teacherId) return null;
+    var elig = checkEligibility(p, mod.id);
+    if (!elig.eligible) {
+      global.Skills.pushAudit(data, {
+        action: 'certificate_issuance_blocked', studentId: p.studentId || p.id,
+        moduleId: mod.id, actorId: state.adminId || 'system', actorRole: 'System',
+        reason: elig.reasons.join('; ')
+      });
+      saveAuditLog();
+      return null;
+    }
     var code = certModuleCode(mod.id);
     var year = new Date().getFullYear();
     var maxSeq = 0;
@@ -1358,6 +1532,13 @@
     };
     data.certificates.push(rec);
     saveCertificates();
+    global.Skills.pushAudit(data, {
+      action: 'certificate_issued', studentId: p.studentId || p.id,
+      moduleId: mod.id, certId: certId,
+      actorId: rec.approverId, actorRole: 'Centre Administrator',
+      newStatus: 'issued', reason: 'पात्रता पूर्ण — प्रमाणपत्र जारी'
+    });
+    saveAuditLog();
     return rec;
   }
 
@@ -1394,28 +1575,48 @@
 
   /* A4 लैंडस्केप प्रमाणपत्र (Certificate) */
   function renderCertificateView(moduleId) {
+    /* भूमिका अधिकार: शिक्षक आधिकारिक प्रमाणपत्र जारी/देख नहीं सकते (v1.9 सुधार) */
+    if (state.teacherId) {
+      view().innerHTML =
+        '<div class="card empty-state">' +
+          '<div class="empty-icon">' + IC('lock') + '</div>' +
+          '<h2>पहुँच अस्वीकृत (Access Denied)</h2>' +
+          '<p class="muted">शिक्षक आधिकारिक प्रमाणपत्र जारी या देख नहीं सकते। ' +
+          'यह कार्य केवल बच्चे की अपनी प्रोफ़ाइल या व्यवस्थापक के लिए सुरक्षित है।</p>' +
+          '<button class="btn btn-primary" data-go="#/teacher">शिक्षक पैनल पर वापस</button>' +
+        '</div>';
+      bindGo();
+      return;
+    }
     var p = currentProfile();
     if (!p) return go('#/profiles');
     var mod = C.moduleById(moduleId);
     if (!mod) return go('#/achievements');
-    var pr = (p.progress && p.progress[moduleId]) || {};
-    var A = { idn: identityOf(p) };
 
-    var notice = '';
-    if (!pr.completed) {
-      notice = '<div class="card empty-state"><p class="muted">यह अध्याय अभी पूरा नहीं हुआ — प्रमाणपत्र अध्याय पूरा करने पर बनेगा।</p></div>';
-    }
-    var gate = certificateGateHtml(p);
-    if (gate) notice = gate;
-    if (notice) {
+    /* केंद्रीय पात्रता इंजन — वास्तविक कौशल-रिकॉर्ड से */
+    var elig = checkEligibility(p, moduleId);
+    if (!elig.eligible) {
+      var A2 = { idn: identityOf(p) };
       view().innerHTML =
-        '<div class="row-actions"><button class="btn btn-ghost" data-go="#/achievements">' + IC('back') + ' वापस</button></div>' +
-        notice;
+        '<div class="row-actions no-print"><button class="btn btn-ghost" data-go="#/achievements">' + IC('back') + ' वापस</button></div>' +
+        '<div class="card empty-state">' +
+          '<div class="empty-icon">' + IC('lock') + '</div>' +
+          '<h2>प्रमाणपत्र अभी पात्र नहीं है</h2>' +
+          '<p class="muted">मॉड्यूल: <strong>' + esc(mod.title) + '</strong><br>' +
+          'स्थिति: <strong>' + esc(identityStatus(p).label) + '</strong></p>' +
+          '<ul class="point-list compact" style="text-align:left;max-width:560px;margin:12px auto">' +
+            elig.reasons.map(function (r) {
+              return '<li><span class="tick">' + IC('warning') + '</span>' + esc(r) + '</li>';
+            }).join('') +
+          '</ul>' +
+          '<p class="note small">पात्रता कौशल-रिकॉर्ड से जाँची जाती है — किसी फ़्लैग या लिंक से बाईपास नहीं हो सकती।</p>' +
+        '</div>';
       bindGo();
       return;
     }
 
-    /* कौशल (Skills) — इस अध्याय की गतिविधियाँ */
+    var pr = (p.progress && p.progress[moduleId]) || {};
+    var A = { idn: identityOf(p) };
     var skills = [];
     mod.steps.forEach(function (s) {
       if ((s.type === 'activity' || s.type === 'practical') && s.activity) skills.push(s.activity.title);
@@ -1962,6 +2163,11 @@
     saveSignatories: saveSignatories,
     saveCertificates: saveCertificates,
     issueCertificate: issueCertificate,
+    reissueCertificate: reissueCertificate,
+    checkEligibility: checkEligibility,
+    saveSkillConfig: saveSkillConfig,
+    saveAuditLog: saveAuditLog,
+    applySkillConfig: applySkillConfig,
     loadAll: loadAll,
     modulePercent: modulePercent,
     calcAge: calcAge,
