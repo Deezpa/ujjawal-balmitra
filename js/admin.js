@@ -126,7 +126,7 @@
       global.App.go('#/admin/login');
       return;
     }
-    if (!authed() && name !== 'login') {
+    if (!authed() && name !== 'login' && name !== 'teacher-view') {
       global.App.go('#/admin/login');
       return;
     }
@@ -136,6 +136,8 @@
       case 'master': return renderMaster();
       case 'labs': return renderLabs();
       case 'lab': return renderLabReport(arg);
+      case 'teachers': return renderTeachers();
+      case 'teacher-view': return renderTeacherPanel();
       case 'children': return renderChildren();
       case 'child': return renderChild(arg);
       case 'settings': return renderSettings();
@@ -157,6 +159,7 @@
         '<button class="tab" data-go="#/admin/dashboard">डैशबोर्ड</button>' +
         '<button class="tab master" data-go="#/admin/master">मास्टर डैशबोर्ड — सभी गतिविधियाँ</button>' +
         '<button class="tab labs" data-go="#/admin/labs">लैब डेटा — अपलोड और रिपोर्ट</button>' +
+        '<button class="tab" data-go="#/admin/teachers">शिक्षक प्रोफ़ाइल</button>' +
         '<button class="tab" data-go="#/admin/children">बच्चों के रिकॉर्ड</button>' +
         '<button class="tab" data-go="#/admin/settings">सेटिंग्स और बैकअप</button>' +
       '</div>' +
@@ -168,27 +171,208 @@
     view().innerHTML =
       '<div class="card login-card">' +
         '<div class="admin-badge big">' + IC('lock') + '</div>' +
-        '<h2>व्यवस्थापक लॉगिन</h2>' +
+        '<h2>लॉगिन</h2>' +
         '<p class="muted">यह क्षेत्र केवल शिक्षक / व्यवस्थापक के लिए है।</p>' +
-        '<label class="field-label">पासवर्ड</label>' +
-        '<input class="field" type="password" id="adPw" placeholder="व्यवस्थापक पासवर्ड">' +
-        '<button class="btn btn-primary big" id="adLogin">लॉगिन करें</button>' +
-        '<p class="note">पासवर्ड भूल गए? ऐप के डेटा को रीसेट करना होगा — दस्तावेज़ में दिए चरण देखें।</p>' +
+        '<div class="admin-tabs" style="justify-content:center">' +
+          '<button class="tab" id="roleAdmin">व्यवस्थापक (Admin)</button>' +
+          '<button class="tab" id="roleTeacher">शिक्षक (Teacher)</button>' +
+        '</div>' +
+        '<div id="loginForm"></div>' +
+        '<p class="note">पासवर्ड भूल गए? व्यवस्थापक पासवर्ड रीसेट करना होगा — दस्तावेज़ में दिए चरण देखें।</p>' +
       '</div>';
 
-    function doLogin() {
-      var pw = el('adPw').value;
-      if (global.App.verifyPassword(pw)) {
-        global.App.state.adminLoggedIn = true;
-        global.App.toast('स्वागत है, व्यवस्थापक!');
-        global.App.go('#/admin/dashboard');
+    var mode = 'admin';
+    function paintForm() {
+      el('loginForm').innerHTML = mode === 'admin'
+        ? '<label class="field-label">व्यवस्थापक का नाम / उपयोगकर्ता नाम (वैकल्पिक)</label>' +
+          '<input class="field" id="adUser" placeholder="जैसे: Dr Deepa Shukla">' +
+          '<label class="field-label">पासवर्ड</label>' +
+          '<input class="field" type="password" id="adPw" placeholder="व्यवस्थापक पासवर्ड">' +
+          '<button class="btn btn-primary big" id="adLogin">लॉगिन करें</button>'
+        : '<label class="field-label">शिक्षक उपयोगकर्ता नाम (Username)</label>' +
+          '<input class="field" id="tcUser" placeholder="जैसे: rsharma">' +
+          '<label class="field-label">पासवर्ड</label>' +
+          '<input class="field" type="password" id="tcPw" placeholder="शिक्षक पासवर्ड">' +
+          '<button class="btn btn-primary big" id="tcLogin">लॉगिन करें</button>' +
+          '<p class="note">शिक्षक खाते मास्टर व्यवस्थापक (Dr Deepa Shukla) बनाती हैं।</p>';
+      bindLogin();
+    }
+    function bindLogin() {
+      if (mode === 'admin') {
+        var doAdmin = function () {
+          var r = global.App.verifyAdminCredentials(el('adUser').value, el('adPw').value);
+          if (r.ok) {
+            global.App.state.adminLoggedIn = true;
+            global.App.state.adminName = r.name;
+            global.App.toast('स्वागत है, ' + r.name + '!');
+            global.App.go('#/admin/dashboard');
+          } else {
+            global.App.toast('पासवर्ड गलत है।', 'err');
+          }
+        };
+        el('adLogin').onclick = doAdmin;
+        el('adPw').onkeydown = function (e) { if (e.key === 'Enter') doAdmin(); };
+        el('adPw').focus();
       } else {
-        global.App.toast('पासवर्ड गलत है।', 'err');
+        var doTeach = function () {
+          var r = global.App.verifyTeacherCredentials(el('tcUser').value, el('tcPw').value);
+          if (r.ok) {
+            global.App.state.teacherId = r.teacher.id;
+            global.App.state.teacherName = r.teacher.name;
+            global.App.state.adminLoggedIn = false;
+            global.App.toast('स्वागत है, ' + r.teacher.name + ' जी!');
+            global.App.go('#/teacher');
+          } else {
+            global.App.toast('उपयोगकर्ता नाम या पासवर्ड गलत है।', 'err');
+          }
+        };
+        el('tcLogin').onclick = doTeach;
+        el('tcPw').onkeydown = function (e) { if (e.key === 'Enter') doTeach(); };
+        el('tcUser').focus();
       }
     }
-    el('adLogin').onclick = doLogin;
-    el('adPw').onkeydown = function (e) { if (e.key === 'Enter') doLogin(); };
-    el('adPw').focus();
+    el('roleAdmin').onclick = function () {
+      mode = 'admin';
+      el('roleAdmin').classList.add('master');
+      el('roleTeacher').classList.remove('master');
+      paintForm();
+    };
+    el('roleTeacher').onclick = function () {
+      mode = 'teacher';
+      el('roleTeacher').classList.add('master');
+      el('roleAdmin').classList.remove('master');
+      paintForm();
+    };
+    el('roleAdmin').classList.add('master');
+    paintForm();
+  }
+
+  /* ================= शिक्षक पैनल ================= */
+  function renderTeacherPanel() {
+    var A = global.App;
+    var t = null;
+    (A.data.teachers || []).forEach(function (x) { if (x.id === A.state.teacherId) t = x; });
+    if (!t) { A.go('#/admin/login'); return; }
+
+    var mine = A.data.profiles.filter(function (p) {
+      return p.teacherId === t.id || (!p.teacherId && t.classes && t.classes.indexOf(String(p.className)) > -1);
+    });
+    if (!mine.length) mine = A.data.profiles.filter(function (p) { return p.teacherId === t.id; });
+
+    var acts = allActivities();
+    var childRows = mine.map(function (p) {
+      var done = 0;
+      acts.forEach(function (a) {
+        var pr = p.progress && p.progress[a.moduleId];
+        if (pr && pr.activities && pr.activities[a.id]) done++;
+      });
+      var age = A.calcAge(p.dob);
+      var sessions = (A.data.sessions || []).filter(function (s) { return s.childId === p.id; });
+      return '<tr>' +
+        '<td>' + A.avatarHtml(p, 'tiny') + '</td>' +
+        '<td><strong>' + esc(p.name) + '</strong><br><span class="small muted">' + esc(A.classLabel(p.className) || '—') + '</span></td>' +
+        '<td>' + esc(age ? A.formatAge(age) : '—') + '</td>' +
+        '<td>' + done + ' / ' + acts.length + '</td>' +
+        '<td>' + Object.keys(p.milestones || {}).length + '</td>' +
+        '<td>' + sessions.length + '</td>' +
+        '<td class="row-actions tight">' +
+          '<button class="btn btn-outline small-btn" data-session="' + esc(p.id) + '">सत्र दर्ज करें</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+
+    var classCounts = {};
+    mine.forEach(function (p) {
+      var k = p.className ? 'कक्षा ' + p.className : 'कक्षा दर्ज नहीं';
+      classCounts[k] = (classCounts[k] || 0) + 1;
+    });
+    var classHtml = Object.keys(classCounts).map(function (k) {
+      return '<div class="class-chip"><strong>' + esc(k) + '</strong><span>' + classCounts[k] + ' बच्चे</span></div>';
+    }).join('') || '<p class="muted small">कोई बच्चा असाइन नहीं।</p>';
+
+    var sessionRows = (A.data.sessions || []).filter(function (s) { return s.teacherId === t.id; })
+      .sort(function (a, b) { return b.date - a.date; }).slice(0, 20).map(function (s) {
+        var c = A.getProfile(s.childId);
+        return '<tr><td>' + esc(A.formatDate(s.date)) + '</td><td><strong>' + esc(c ? c.name : '—') + '</strong></td>' +
+          '<td>' + esc(s.note || '—') + '</td></tr>';
+      }).join('');
+
+    view().innerHTML =
+      '<div class="admin-head">' +
+        '<div class="admin-title"><div class="admin-badge">' + IC('people') + '</div>' +
+        '<div><h2>शिक्षक पैनल</h2><p class="muted small">' + esc(t.name) + ' · ' + esc(t.subjects || t.qualification || 'शिक्षक') + '</p></div></div>' +
+        '<div class="admin-actions">' +
+          '<button class="btn btn-ghost" data-go="#/home">' + IC('home') + ' ऐप</button>' +
+          '<button class="btn btn-ghost" id="tcLogout">लॉगआउट</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="stat-grid">' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('people') + '</div>' +
+          '<div class="stat-num">' + mine.length + '</div><div class="stat-label">मेरे बच्चे (Assigned)</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('check') + '</div>' +
+          '<div class="stat-num">' + mine.filter(function (p) { return p.progress && Object.keys(p.progress).length; }).length + '</div>' +
+          '<div class="stat-label">जिन्होंने शुरू किया</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('clock') + '</div>' +
+          '<div class="stat-num">' + (A.data.sessions || []).filter(function (s) { return s.teacherId === t.id; }).length + '</div>' +
+          '<div class="stat-label">दर्ज सीखने के सत्र</div></div>' +
+      '</div>' +
+
+      '<h3 class="section-title">मेरे बच्चे और प्रगति</h3>' +
+      '<div class="card table-card">' +
+        (mine.length
+          ? '<table class="records"><thead><tr><th></th><th>नाम</th><th>उम्र</th><th>गतिविधियाँ</th><th>माइलस्टोन</th><th>सत्र</th><th>कार्य</th></tr></thead><tbody>' + childRows + '</tbody></table>'
+          : '<p class="muted">अभी आपको कोई बच्चा असाइन नहीं है। मास्टर व्यवस्थापक बच्चे असाइन करेंगी।</p>') +
+      '</div>' +
+
+      '<h3 class="section-title">कक्षा-वार जानकारी</h3>' +
+      '<div class="card"><div class="class-grid">' + classHtml + '</div></div>' +
+
+      '<h3 class="section-title">हाल के सीखने के सत्र (Learning Sessions)</h3>' +
+      '<div class="card table-card">' +
+        (sessionRows
+          ? '<table class="records"><thead><tr><th>दिनांक</th><th>बच्चा</th><th>टिप्पणी</th></tr></thead><tbody>' + sessionRows + '</tbody></table>'
+          : '<p class="muted">अभी कोई सत्र दर्ज नहीं।</p>') +
+      '</div>';
+
+    el('tcLogout').onclick = function () {
+      A.state.teacherId = null;
+      A.state.teacherName = null;
+      A.toast('आप लॉगआउट हो गए।');
+      A.go('#/admin/login');
+    };
+    global.App.bindGo();
+    Array.prototype.forEach.call(document.querySelectorAll('[data-session]'), function (n) {
+      n.onclick = function () {
+        var childId = n.getAttribute('data-session');
+        var child = A.getProfile(childId);
+        A.openModal(
+          '<h3>सीखने का सत्र दर्ज करें</h3>' +
+          '<p class="muted">बच्चा: <strong>' + esc(child ? child.name : '') + '</strong></p>' +
+          '<label class="field-label">सत्र की टिप्पणी</label>' +
+          '<input class="field" id="sesNote" placeholder="जैसे: माउस अभ्यास पूरा कराया">' +
+          '<div class="modal-actions">' +
+            '<button class="btn btn-ghost" id="sesCancel">रद्द करें</button>' +
+            '<button class="btn btn-primary" id="sesSave">सहेजें</button>' +
+          '</div>');
+        el('sesCancel').onclick = A.closeModal;
+        el('sesSave').onclick = function () {
+          A.data.sessions = A.data.sessions || [];
+          A.data.sessions.push({
+            id: 's' + Date.now().toString(36),
+            childId: childId,
+            teacherId: t.id,
+            date: Date.now(),
+            note: el('sesNote').value.trim()
+          });
+          A.saveSessions().then(function () {
+            A.closeModal();
+            A.toast('सत्र दर्ज हो गया।');
+            renderTeacherPanel();
+          });
+        };
+      };
+    });
   }
 
   function renderDashboard() {
@@ -335,17 +519,17 @@
       adminShell('मास्टर व्यवस्थापक — पहली बार सेटअप',
         '<div class="card login-card">' +
           '<div class="admin-badge big">' + IC('medal') + '</div>' +
-          '<h2>मास्टर व्यवस्थापक बनाएँ</h2>' +
-          '<p class="muted">मास्टर डैशबोर्ड में <strong>सभी बच्चों की सारी गतिविधियाँ</strong> ' +
-            'एक जगह दिखती हैं — गतिविधि-वार सारांश, पूरा मैट्रिक्स और समय-रेखा। ' +
-            'इसके लिए अलग मास्टर पासवर्ड बनाएँ।</p>' +
+          '<h2>मास्टर व्यवस्थापक: Dr Deepa Shukla</h2>' +
+          '<p class="muted">भूमिका: <strong>Master Administrator</strong>। पहली बार यहाँ अपना ' +
+            '<strong>मास्टर पासवर्ड स्वयं सेट</strong> करें। यह पासवर्ड सुरक्षित hash रूप में ' +
+            'इसी कंप्यूटर पर सहेजा जाएगा — कोड में कहीं नहीं होता, इंटरनेट पर नहीं जाता।</p>' +
           '<label class="field-label">मास्टर पासवर्ड (कम से कम 6 अक्षर)</label>' +
           '<input class="field" type="password" id="msPw1" placeholder="नया मास्टर पासवर्ड">' +
           '<label class="field-label">मास्टर पासवर्ड दोबारा</label>' +
           '<input class="field" type="password" id="msPw2">' +
-          '<button class="btn btn-primary big" id="msCreate">मास्टर डैशबोर्ड बनाएँ</button>' +
-          '<p class="note">यह पासवर्ड सादे रूप में कहीं नहीं रहता (सुरक्षित hash में)। ' +
-            'भूल जाने पर सेटिंग्स से दोबारा बनाया जा सकता है।</p>' +
+          '<button class="btn btn-primary big" id="msCreate">मास्टर पासवर्ड सेट करें</button>' +
+          '<p class="note">पासवर्ड भूल जाने पर सेटिंग्स से दोबारा सेट किया जा सकता है। ' +
+            'यह कंप्यूटर बंद करने के बाद भी सुरक्षित रहता है।</p>' +
         '</div>');
       el('msCreate').onclick = function () {
         var a = el('msPw1').value, b = el('msPw2').value;
@@ -486,6 +670,30 @@
         (logRows
           ? '<table class="records"><thead><tr><th>दिनांक</th><th>बच्चा</th><th>गतिविधि</th><th>अध्याय</th></tr></thead><tbody>' + logRows + '</tbody></table>'
           : '<p class="muted">अभी कोई गतिविधि दर्ज नहीं हुई।</p>') +
+      '</div>' +
+
+      '<h3 class="section-title">शिक्षक-वार रिपोर्ट (Teacher-wise Report)</h3>' +
+      '<div class="card table-card">' +
+        ((A.data.teachers || []).length
+          ? '<table class="records"><thead><tr><th>शिक्षक</th><th>विषय</th><th>असाइन बच्चे</th><th>गतिविधियाँ पूरी</th><th>सत्र दर्ज</th><th>कक्षाएँ</th></tr></thead><tbody>' +
+            (A.data.teachers || []).map(function (t) {
+              var assigned = profiles.filter(function (p) { return p.teacherId === t.id; });
+              var done = 0;
+              assigned.forEach(function (p) {
+                acts.forEach(function (a) {
+                  var pr = p.progress && p.progress[a.moduleId];
+                  if (pr && pr.activities && pr.activities[a.id]) done++;
+                });
+              });
+              var ses = (A.data.sessions || []).filter(function (s) { return s.teacherId === t.id; }).length;
+              return '<tr><td><strong>' + esc(t.name) + '</strong><br><span class="small muted">@' + esc(t.username) + '</span></td>' +
+                '<td>' + esc(t.subjects || '—') + '</td>' +
+                '<td>' + assigned.length + '</td>' +
+                '<td>' + done + '</td>' +
+                '<td>' + ses + '</td>' +
+                '<td>' + esc(t.classes || '—') + '</td></tr>';
+            }).join('') + '</tbody></table>'
+          : '<p class="muted">अभी कोई शिक्षक प्रोफ़ाइल नहीं बनी। "शिक्षक प्रोफ़ाइल" टैब से बनाएँ।</p>') +
       '</div>' +
 
       '<div class="row-actions">' +
@@ -1063,6 +1271,181 @@
     });
   }
 
+  /* ================= शिक्षक प्रोफ़ाइल (मास्टर व्यवस्थापक) ================= */
+  function renderTeachers() {
+    masterGate(renderTeachersBody);
+  }
+
+  function renderTeachersBody() {
+    var A = global.App;
+    var teachers = A.data.teachers || [];
+
+    var rows = teachers.map(function (t) {
+      var assigned = A.data.profiles.filter(function (p) { return p.teacherId === t.id; }).length;
+      return '<tr>' +
+        '<td>' + (t.photo
+          ? '<div class="avatar tiny"><img src="' + t.photo + '" alt=""></div>'
+          : '<div class="avatar placeholder tiny"><div class="avatar-icon">' + IC('people') + '</div></div>') + '</td>' +
+        '<td><strong>' + esc(t.name) + '</strong><br><span class="small muted">@' + esc(t.username) + '</span></td>' +
+        '<td>' + esc(t.qualification || '—') + '</td>' +
+        '<td>' + esc(t.subjects || '—') + '</td>' +
+        '<td>' + esc(t.contact || '—') + '</td>' +
+        '<td>' + assigned + ' बच्चे</td>' +
+        '<td>' + (t.active ? '<span class="chip on">सक्रिय</span>' : '<span class="chip off">निष्क्रिय</span>') + '</td>' +
+        '<td class="row-actions tight">' +
+          '<button class="btn btn-outline small-btn" data-tedit="' + esc(t.id) + '">बदलें</button>' +
+          '<button class="btn btn-ghost small-btn" data-tdel="' + esc(t.id) + '">हटाएँ</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+
+    adminShell('शिक्षक प्रोफ़ाइल (Teacher Profiles)',
+      '<div class="card upload-card">' +
+        '<h3>' + IC('people') + ' शिक्षक जोड़ें या बदलें</h3>' +
+        '<p class="muted">शिक्षक अपने उपयोगकर्ता नाम और पासवर्ड से लॉगिन कर सकते हैं। ' +
+          'वे केवल अपने असाइन किए बच्चों की प्रगति देख और सीखने के सत्र दर्ज कर सकते हैं — ' +
+          '<strong>मास्टर व्यवस्थापक के अधिकार नहीं होते।</strong></p>' +
+        '<button class="btn btn-primary" id="tcAdd">' + IC('people') + ' नया शिक्षक बनाएँ</button>' +
+      '</div>' +
+
+      '<div class="card table-card">' +
+        (teachers.length
+          ? '<table class="records"><thead><tr><th></th><th>नाम / उपयोगकर्ता नाम</th><th>योग्यता</th><th>विषय</th><th>संपर्क</th><th>असाइन</th><th>स्थिति</th><th>कार्य</th></tr></thead><tbody>' + rows + '</tbody></table>'
+          : '<div class="empty-state"><div class="empty-icon">' + IC('people') + '</div>' +
+            '<p class="muted">अभी कोई शिक्षक प्रोफ़ाइल नहीं बनी। ऊपर से बनाएँ।</p></div>') +
+      '</div>' +
+      '<p class="small muted">नोट: शिक्षक किसी बच्चे को असाइन करना मास्टर व्यवस्थापक "बच्चों के रिकॉर्ड" से करती हैं।</p>');
+
+    el('tcAdd').onclick = function () { teacherForm(null); };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tedit]'), function (n) {
+      n.onclick = function () {
+        var t = null;
+        (A.data.teachers || []).forEach(function (x) { if (x.id === n.getAttribute('data-tedit')) t = x; });
+        if (t) teacherForm(t);
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tdel]'), function (n) {
+      n.onclick = function () {
+        var id = n.getAttribute('data-tdel');
+        A.openModal('<h3>शिक्षक प्रोफ़ाइल हटाएँ?</h3>' +
+          '<p class="muted">शिक्षक लॉगिन बंद हो जाएगा। बच्चों के रिकॉर्ड बने रहेंगे।</p>' +
+          '<div class="modal-actions">' +
+            '<button class="btn btn-ghost" id="tdCancel">रद्द करें</button>' +
+            '<button class="btn btn-danger" id="tdOk">हाँ, हटाएँ</button>' +
+          '</div>');
+        el('tdCancel').onclick = A.closeModal;
+        el('tdOk').onclick = function () {
+          A.data.teachers = (A.data.teachers || []).filter(function (x) { return x.id !== id; });
+          A.data.profiles.forEach(function (p) { if (p.teacherId === id) p.teacherId = null; });
+          A.saveTeachers().then(function () { return A.saveProfiles(); }).then(function () {
+            A.closeModal();
+            A.toast('शिक्षक प्रोफ़ाइल हटा दी गई।');
+            renderTeachersBody();
+          });
+        };
+      };
+    });
+  }
+
+  function teacherForm(t) {
+    var A = global.App;
+    var isNew = !t;
+    t = t || { name: '', qualification: '', subjects: '', contact: '', username: '', active: true, photo: null };
+    var photoData = t.photo || null;
+
+    A.openModal(
+      '<h3>' + (isNew ? 'नया शिक्षक बनाएँ' : 'शिक्षक प्रोफ़ाइल बदलें') + '</h3>' +
+      '<label class="field-label">शिक्षक का नाम <span class="req">*</span></label>' +
+      '<input class="field" id="tfName" value="' + esc(t.name) + '" placeholder="जैसे: श्रीमती रीता शर्मा">' +
+      '<label class="field-label">योग्यता (Qualification)</label>' +
+      '<input class="field" id="tfQual" value="' + esc(t.qualification || '') + '" placeholder="जैसे: B.Ed., M.A.">' +
+      '<label class="field-label">विषय / पढ़ाने का क्षेत्र</label>' +
+      '<input class="field" id="tfSubjects" value="' + esc(t.subjects || '') + '" placeholder="जैसे: कंप्यूटर, गणित">' +
+      '<label class="field-label">संपर्क (Contact)</label>' +
+      '<input class="field" id="tfContact" value="' + esc(t.contact || '') + '" placeholder="फ़ोन / ईमेल">' +
+      '<label class="field-label">उपयोगकर्ता नाम (Username) <span class="req">*</span></label>' +
+      '<input class="field" id="tfUser" value="' + esc(t.username || '') + '" placeholder="जैसे: rsharma">' +
+      '<label class="field-label">' + (isNew ? 'पासवर्ड' : 'नया पासवर्ड (खाली छोड़ें तो नहीं बदलेगा)') + ' <span class="req">*</span></label>' +
+      '<input class="field" type="password" id="tfPw" placeholder="कम से कम 4 अक्षर">' +
+      '<label class="field-label">फ़ोटो (वैकल्पिक)</label>' +
+      '<div class="photo-actions">' +
+        '<input type="file" id="tfFile" accept="image/*" class="hidden-input">' +
+        '<button class="btn btn-outline" id="tfUpload">' + IC('camera') + ' फ़ोटो चुनें</button>' +
+        '<button class="btn btn-ghost" id="tfClear">फ़ोटो हटाएँ</button>' +
+      '</div>' +
+      '<label class="check-row"><input type="checkbox" id="tfActive"' + (t.active !== false ? ' checked' : '') + '>' +
+        '<span>सक्रिय (लॉगिन की अनुमति)</span></label>' +
+      '<div class="modal-actions">' +
+        '<button class="btn btn-ghost" id="tfCancel">रद्द करें</button>' +
+        '<button class="btn btn-primary" id="tfSave">सहेजें</button>' +
+      '</div>');
+
+    el('tfUpload').onclick = function () { el('tfFile').click(); };
+    el('tfFile').onchange = function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      resize(f, 240).then(function (url) {
+        photoData = url;
+        A.toast('फ़ोटो तैयार है — सहेजें दबाएँ।');
+      });
+    };
+    el('tfClear').onclick = function () {
+      photoData = null;
+      A.toast('फ़ोटो हटा दी जाएगी — सहेजें दबाएँ।');
+    };
+    el('tfCancel').onclick = A.closeModal;
+    el('tfSave').onclick = function () {
+      var name = el('tfName').value.trim();
+      var username = el('tfUser').value.trim().toLowerCase();
+      var pw = el('tfPw').value;
+      if (name.length < 2) return A.toast('शिक्षक का नाम लिखें।', 'err');
+      if (!/^[a-z0-9._]{3,20}$/.test(username)) return A.toast('उपयोगकर्ता नाम 3-20 अक्षरों का रखें (a-z, 0-9, . _)।', 'err');
+      var clash = (A.data.teachers || []).some(function (x) {
+        return x.username.toLowerCase() === username && (!t || x.id !== t.id);
+      }) || (A.data.admins || []).some(function (x) {
+        return x.username && x.username.toLowerCase() === username;
+      });
+      if (clash) return A.toast('यह उपयोगकर्ता नाम पहले से है।', 'err');
+      if ((isNew || pw) && pw.length < 4) return A.toast('पासवर्ड कम से कम 4 अक्षर का रखें।', 'err');
+
+      if (isNew) {
+        var salt = global.UjHash.makeSalt();
+        A.data.teachers = A.data.teachers || [];
+        A.data.teachers.push({
+          id: 't' + Date.now().toString(36),
+          name: name,
+          qualification: el('tfQual').value.trim(),
+          subjects: el('tfSubjects').value.trim(),
+          contact: el('tfContact').value.trim(),
+          username: username,
+          salt: salt,
+          passwordHash: global.UjHash.hashPassword(pw, salt),
+          photo: photoData,
+          active: el('tfActive').checked,
+          createdAt: Date.now()
+        });
+      } else {
+        t.name = name;
+        t.qualification = el('tfQual').value.trim();
+        t.subjects = el('tfSubjects').value.trim();
+        t.contact = el('tfContact').value.trim();
+        t.username = username;
+        t.photo = photoData;
+        t.active = el('tfActive').checked;
+        if (pw) {
+          var s2 = global.UjHash.makeSalt();
+          t.salt = s2;
+          t.passwordHash = global.UjHash.hashPassword(pw, s2);
+        }
+      }
+      A.saveTeachers().then(function () {
+        A.closeModal();
+        A.toast('शिक्षक प्रोफ़ाइल सहेज दी गई।');
+        renderTeachersBody();
+      });
+    };
+  }
+
   function renderChildren() {
     var all = global.App.data.profiles;
     var rows = all.map(function (p) {
@@ -1224,6 +1607,16 @@
               return '<option value="' + d.id + '"' + (p.dream === d.id ? ' selected' : '') + '>' + esc(d.label) + '</option>';
             }).join('') +
           '</select>' +
+          '<label class="field-label">असाइन किया गया शिक्षक</label>' +
+          '<select class="field" id="cdTeacher">' +
+            '<option value="">— कोई नहीं —</option>' +
+            (A.data.teachers || []).filter(function (t) { return t.active !== false; }).map(function (t) {
+              return '<option value="' + esc(t.id) + '"' + (p.teacherId === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<label class="field-label">आधार नंबर (वैकल्पिक — केवल व्यवस्थापक रिकॉर्ड)</label>' +
+          '<input class="field" id="cdAadhaar" value="' + esc(formatAadhaar(p.aadhaar || '')) + '" placeholder="12 अंक" maxlength="14" inputmode="numeric">' +
+          '<p class="note small">नोट: आधार नंबर नियमित पंजीकरण का हिस्सा नहीं है — केवल व्यवस्थापक चाहे तो रिकॉर्ड में रख सकता है। सूची/रिपोर्ट में छिपा रहता है।</p>' +
           '<label class="field-label">फ़ोटो</label>' +
           '<div class="photo-actions">' +
             '<input type="file" id="cdFile" accept="image/*" class="hidden-input">' +
@@ -1342,6 +1735,8 @@
       p.school = el('cdSchool').value.trim();
       p.dob = dob;
       p.dream = el('cdDream').value || null;
+      p.teacherId = el('cdTeacher').value || null;
+      p.aadhaar = String(el('cdAadhaar').value || '').replace(/\D/g, '');
       if (A.consentOf(p).photoConsent === true) {
         p.photo = photoData;
       } else {
@@ -1420,6 +1815,32 @@
       '</div>' +
 
       '<div class="card">' +
+        '<h3>व्यवस्थापक खाते (Administrator Accounts)</h3>' +
+        '<p class="muted small">मास्टर व्यवस्थापक (Dr Deepa Shukla) अतिरिक्त व्यवस्थापक खाते बना सकती हैं। ' +
+          'मुख्य व्यवस्थापक पासवर्ड भी यहीं से बदलें।</p>' +
+        '<div class="card table-card" style="margin:10px 0">' +
+          ((global.App.data.admins || []).length
+            ? '<table class="records"><thead><tr><th>नाम</th><th>उपयोगकर्ता नाम</th><th>कार्य</th></tr></thead><tbody>' +
+              (global.App.data.admins || []).map(function (acc) {
+                return '<tr><td>' + esc(acc.name) + '</td><td>@' + esc(acc.username) + '</td>' +
+                  '<td><button class="btn btn-ghost small-btn" data-adel="' + esc(acc.id) + '">हटाएँ</button></td></tr>';
+              }).join('') + '</tbody></table>'
+            : '<p class="muted small">अभी कोई अतिरिक्त व्यवस्थापक खाता नहीं।</p>') +
+        '</div>' +
+        '<label class="field-label">नाम</label>' +
+        '<input class="field" id="accName" placeholder="जैसे: श्री अनिल शर्मा">' +
+        '<label class="field-label">उपयोगकर्ता नाम</label>' +
+        '<input class="field" id="accUser" placeholder="जैसे: anil">' +
+        '<label class="field-label">पासवर्ड</label>' +
+        '<input class="field" type="password" id="accPw" placeholder="कम से कम 4 अक्षर">' +
+        '<div class="row-actions tight"><button class="btn btn-primary" id="accAdd">व्यवस्थापक खाता जोड़ें</button></div>' +
+        '<hr style="border:none;border-top:2px solid var(--line);margin:14px 0">' +
+        '<label class="field-label">मुख्य व्यवस्थापक पासवर्ड बदलें</label>' +
+        '<input class="field" type="password" id="adPwNew" placeholder="नया मुख्य व्यवस्थापक पासवर्ड">' +
+        '<div class="row-actions tight"><button class="btn btn-outline" id="adPwSave">मुख्य पासवर्ड बदलें</button></div>' +
+      '</div>' +
+
+      '<div class="card">' +
         '<h3>डेटा बैकअप और पुनर्स्थापना</h3>' +
         '<ul class="point-list">' +
           '<li>बैकअप में सभी बच्चों के रिकॉर्ड, फ़ोटो और प्रगति शामिल होती है।</li>' +
@@ -1484,6 +1905,56 @@
       global.App.saveSettings().then(function () {
         global.App.toast('मास्टर पासवर्ड बदल दिया गया।');
         el('msNew').value = ''; el('msNew2').value = '';
+      });
+    };
+
+    el('accAdd').onclick = function () {
+      var name = el('accName').value.trim();
+      var user = el('accUser').value.trim().toLowerCase();
+      var pw = el('accPw').value;
+      if (name.length < 2) return global.App.toast('नाम लिखें।', 'err');
+      if (!/^[a-z0-9._]{3,20}$/.test(user)) return global.App.toast('उपयोगकर्ता नाम 3-20 अक्षरों का रखें।', 'err');
+      if (pw.length < 4) return global.App.toast('पासवर्ड कम से कम 4 अक्षर का रखें।', 'err');
+      var A = global.App;
+      var clash = (A.data.admins || []).some(function (x) { return x.username.toLowerCase() === user; }) ||
+        (A.data.teachers || []).some(function (x) { return x.username.toLowerCase() === user; });
+      if (clash) return A.toast('यह उपयोगकर्ता नाम पहले से है।', 'err');
+      var salt = global.UjHash.makeSalt();
+      A.data.admins = A.data.admins || [];
+      A.data.admins.push({
+        id: 'a' + Date.now().toString(36),
+        name: name,
+        username: user,
+        salt: salt,
+        passwordHash: global.UjHash.hashPassword(pw, salt),
+        active: true,
+        createdAt: Date.now()
+      });
+      A.saveAdmins().then(function () {
+        A.toast('व्यवस्थापक खाता जुड़ गया: ' + name);
+        renderSettings();
+      });
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-adel]'), function (n) {
+      n.onclick = function () {
+        var A = global.App;
+        var id = n.getAttribute('data-adel');
+        A.data.admins = (A.data.admins || []).filter(function (x) { return x.id !== id; });
+        A.saveAdmins().then(function () {
+          A.toast('व्यवस्थापक खाता हटा दिया गया।');
+          renderSettings();
+        });
+      };
+    });
+    el('adPwSave').onclick = function () {
+      var pw = el('adPwNew').value;
+      if (pw.length < 6) return global.App.toast('मुख्य पासवर्ड कम से कम 6 अक्षर का रखें।', 'err');
+      var salt = global.UjHash.makeSalt();
+      s.adminSalt = salt;
+      s.adminHash = global.UjHash.hashPassword(pw, salt);
+      global.App.saveSettings().then(function () {
+        global.App.toast('मुख्य व्यवस्थापक पासवर्ड बदल दिया गया।');
+        el('adPwNew').value = '';
       });
     };
 

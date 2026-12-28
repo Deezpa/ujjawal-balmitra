@@ -82,7 +82,18 @@
       return Store.get('labs', []);
     }).then(function (l) {
       data.labs = l || [];
+      return Store.get('teachers', []);
+    }).then(function (t) {
+      data.teachers = t || [];
+      return Store.get('admins', []);
+    }).then(function (a) {
+      data.admins = a || [];
+      return Store.get('sessions', []);
+    }).then(function (se) {
+      data.sessions = se || [];
       return migrateData();
+    }).then(function () {
+      return ensureMasterDefault();
     }).then(function () {
       return data;
     });
@@ -148,6 +159,18 @@
     return Store.set('labs', data.labs || []);
   }
 
+  function saveTeachers() {
+    return Store.set('teachers', data.teachers || []);
+  }
+
+  function saveAdmins() {
+    return Store.set('admins', data.admins || []);
+  }
+
+  function saveSessions() {
+    return Store.set('sessions', data.sessions || []);
+  }
+
   function getProfile(id) {
     for (var i = 0; i < data.profiles.length; i++) {
       if (data.profiles[i].id === id) return data.profiles[i];
@@ -183,6 +206,53 @@
     if (!data.settings || !data.settings.masterHash) return false;
     var h = global.UjHash.hashPassword(pw, data.settings.masterSalt);
     return h === data.settings.masterHash;
+  }
+
+  /* मास्टर व्यवस्थापक की पहचान हमेशा उपलब्ध; पासवर्ड पहली बार
+     मास्टर सेटअप स्क्रीन से बनता है (कोड में कोई पासवर्ड नहीं) */
+  function ensureMasterDefault() {
+    if (!data.settings || !data.settings.setupDone) return Promise.resolve();
+    if (!data.settings.masterName) {
+      data.settings.masterName = MASTER_DEFAULT.name;
+      data.settings.masterRole = MASTER_DEFAULT.role;
+      return saveSettings();
+    }
+    return Promise.resolve();
+  }
+
+  function masterName() {
+    return (data.settings && data.settings.masterName) || MASTER_DEFAULT.name;
+  }
+
+  /* व्यवस्थापक/शिक्षक प्रमाणीकरण (केवल स्थानीय, ऑफ़लाइन) */
+  function verifyAdminCredentials(username, password) {
+    if (data.settings && data.settings.adminHash) {
+      var h = global.UjHash.hashPassword(password, data.settings.adminSalt);
+      if (h === data.settings.adminHash) return { ok: true, name: (username || 'व्यवस्थापक'), account: 'primary' };
+    }
+    var u = String(username || '').trim().toLowerCase();
+    if (!u) return { ok: false };
+    for (var i = 0; i < (data.admins || []).length; i++) {
+      var acc = data.admins[i];
+      if (!acc.active || acc.username.toLowerCase() !== u) continue;
+      if (global.UjHash.hashPassword(password, acc.salt) === acc.passwordHash) {
+        return { ok: true, name: acc.name, account: acc.id };
+      }
+    }
+    return { ok: false };
+  }
+
+  function verifyTeacherCredentials(username, password) {
+    var u = String(username || '').trim().toLowerCase();
+    if (!u) return { ok: false };
+    for (var i = 0; i < (data.teachers || []).length; i++) {
+      var t = data.teachers[i];
+      if (!t.active || String(t.username).toLowerCase() !== u) continue;
+      if (global.UjHash.hashPassword(password, t.salt) === t.passwordHash) {
+        return { ok: true, teacher: t };
+      }
+    }
+    return { ok: false };
   }
 
   function askPin(title, onOk) {
@@ -322,6 +392,7 @@
       case 'module': return renderStep(parts[1], parseInt(parts[2] || '0', 10));
       case 'achievements': return renderAchievements();
       case 'help': return renderHelp();
+      case 'teacher': return global.Admin.render('teacher-view');
       case 'admin': return global.Admin.render(parts[1] || 'login', parts[2]);
       default: return renderHome();
     }
@@ -344,11 +415,7 @@
         '<input class="field" id="setPin" type="password" inputmode="numeric" placeholder="जैसे 1234">' +
         '<label class="field-label">PIN दोबारा</label>' +
         '<input class="field" id="setPin2" type="password" inputmode="numeric">' +
-        '<label class="field-label">मास्टर व्यवस्थापक पासवर्ड <span class="req">*</span></label>' +
-        '<input class="field" id="setMaster" type="password" placeholder="कम से कम 6 अक्षर">' +
-        '<label class="field-label">मास्टर पासवर्ड दोबारा</label>' +
-        '<input class="field" id="setMaster2" type="password">' +
-        '<p class="note">फैसिलिटेटर PIN बच्चों की प्रोफ़ाइल बनाने/बदलने और प्रगति रीसेट करने के लिए लगता है। व्यवस्थापक पासवर्ड व्यवस्थापक पैनल खोलता है। <strong>मास्टर व्यवस्थापक पासवर्ड</strong> से "मास्टर डैशबोर्ड" खुलता है जिसमें सभी बच्चों की सारी गतिविधियाँ एक जगह दिखती हैं।</p>' +
+        '<p class="note">फैसिलिटेटर PIN बच्चों की प्रोफ़ाइल बनाने/बदलने और प्रगति रीसेट करने के लिए लगता है। व्यवस्थापक पासवर्ड व्यवस्थापक पैनल खोलता है। <strong>मास्टर व्यवस्थापक: Dr Deepa Shukla</strong> — मास्टर पासवर्ड वे स्वयं "मास्टर डैशबोर्ड" टैब में पहली बार खोलने पर सेट करेंगी (पासवर्ड कहीं भी पहले से तय/लिखा हुआ नहीं है)।</p>' +
         '<button class="btn btn-primary big" id="setSave">सेटअप पूरा करें</button>' +
       '</div>';
 
@@ -358,18 +425,13 @@
       var pw2 = $('setPw2').value;
       var pin = $('setPin').value;
       var pin2 = $('setPin2').value;
-      var mpw = $('setMaster').value;
-      var mpw2 = $('setMaster2').value;
       if (pw.length < 6) return toast('पासवर्ड कम से कम 6 अक्षर का रखें।', 'err');
       if (pw !== pw2) return toast('पासवर्ड मेल नहीं खाते।', 'err');
       if (!/^\d{4,6}$/.test(pin)) return toast('PIN 4 से 6 अंकों का रखें।', 'err');
       if (pin !== pin2) return toast('PIN मेल नहीं खाते।', 'err');
-      if (mpw.length < 6) return toast('मास्टर व्यवस्थापक पासवर्ड कम से कम 6 अक्षर का रखें।', 'err');
-      if (mpw !== mpw2) return toast('मास्टर पासवर्ड मेल नहीं खाते।', 'err');
 
       var s1 = global.UjHash.makeSalt();
       var s2 = global.UjHash.makeSalt();
-      var s3 = global.UjHash.makeSalt();
       data.settings = {
         setupDone: true,
         labName: lab,
@@ -377,8 +439,8 @@
         adminHash: global.UjHash.hashPassword(pw, s1),
         pinSalt: s2,
         pinHash: global.UjHash.hashPassword(pin, s2),
-        masterSalt: s3,
-        masterHash: global.UjHash.hashPassword(mpw, s3),
+        masterName: MASTER_DEFAULT.name,
+        masterRole: MASTER_DEFAULT.role,
         createdAt: Date.now()
       };
       saveSettings().then(function () {
@@ -421,7 +483,6 @@
             '<button class="btn btn-primary big" data-go="#/learn">सीखना शुरू करें</button>' +
             (p ? '<button class="btn btn-outline big" data-go="#/profiles">प्रोफ़ाइल बदलें</button>'
                : '<button class="btn btn-outline big" data-go="#/profiles">अपनी प्रोफ़ाइल बनाओ</button>') +
-            '<button class="btn btn-ghost big" data-go="#/admin">' + IC('lock') + ' लॉगिन</button>' +
           '</div>' +
         '</div>' +
         '<div class="hero-art">' +
@@ -432,14 +493,6 @@
         '</div>' +
       '</section>' +
       continueCard +
-      '<div class="card continue-card login-strip">' +
-        '<div class="continue-icon">' + IC('lock') + '</div>' +
-        '<div class="grow">' +
-          '<h3>व्यवस्थापक लॉगिन (Login)</h3>' +
-          '<p class="muted">बच्चों के रिकॉर्ड, गतिविधि रिपोर्ट और लैब डेटा देखने के लिए लॉगिन करें।</p>' +
-        '</div>' +
-        '<button class="btn btn-primary" data-go="#/admin">' + IC('lock') + ' लॉगिन करें</button>' +
-      '</div>' +
       '<div class="card-grid three">' +
         moduleCardHtml(C.modules[0], p) +
         moduleCardHtml(C.modules[1], p) +
@@ -539,6 +592,10 @@
   var TERMS_VERSION = 'v1.0 (23-12-2026)';
   var RELATIONSHIPS = ['पिता', 'माता', 'अभिभावक', 'बड़ा भाई/बहन', 'शिक्षक/व्यवस्थापक', 'अन्य'];
 
+  /* मास्टर व्यवस्थापक की पहचान (डिफ़ॉल्ट) — पासवर्ड कभी कोड में नहीं होता;
+     पहली बार मास्टर डैशबोर्ड खोलने पर Dr Deepa Shukla स्वयं पासवर्ड सेट करती हैं */
+  var MASTER_DEFAULT = { name: 'Dr Deepa Shukla', role: 'Master Administrator' };
+
   function classList() {
     var out = [];
     for (var i = 1; i <= 12; i++) out.push(String(i));
@@ -622,6 +679,20 @@
     return calcAge(p ? p.dob : null);
   }
 
+  /* आधार नंबर — सूची/रिपोर्ट के लिए छिपा (masked) रूप */
+  function maskAadhaar(a) {
+    var d = String(a || '').replace(/\D/g, '');
+    if (!d) return '—';
+    if (d.length < 12) return 'XXXX XXXX ' + d.slice(-4);
+    return 'XXXX XXXX ' + d.slice(-4);
+  }
+
+  function formatAadhaar(a) {
+    var d = String(a || '').replace(/\D/g, '');
+    if (!d) return '';
+    return d.replace(/(\d{4})(?=\d)/g, '$1 ').trim();
+  }
+
   function avatarHtml(p, size) {
     if (photoAllowed(p)) {
       return '<div class="avatar ' + (size || '') + '"><img src="' + p.photo + '" alt="' + esc(p.name) + '"></div>';
@@ -672,20 +743,7 @@
         '<div class="age-box" id="pfAgeBox">' + ageBoxHtml(p) + '</div>' +
         '<p class="note">आयु जन्मतिथि से अपने आप निकाली जाती है — बच्चे से उम्र अलग से नहीं पूछी जाती। भविष्य की तारीख नहीं दी जा सकती।</p>' +
 
-        '<label class="field-label">5. बच्चे की फ़ोटो (वैकल्पिक)</label>' +
-        '<div class="photo-row" id="pfPhotoRow">' +
-          '<div id="pfPhotoBox">' + avatarHtml({ name: p.name || 'बच्चा', photo: p.photo, dream: p.dream, consent: cons }, 'big') + '</div>' +
-          '<div class="photo-actions">' +
-            '<input type="file" id="pfFile" accept="image/*" class="hidden-input">' +
-            '<button class="btn btn-outline" id="pfUpload">' + IC('camera') + ' फ़ोटो चुनें</button>' +
-            '<button class="btn btn-ghost" id="pfRemove">' + IC('bin') + ' फ़ोटो हटाएँ</button>' +
-          '</div>' +
-        '</div>' +
-        '<p class="note" id="pfPhotoNote">' + (hasPhotoConsent
-          ? 'फ़ोटो दिखाने की अनुमति दर्ज है। फ़ोटो केवल इसी ऐप में शिक्षक/व्यवस्थापक को दिखती है।'
-          : 'फ़ोटो तभी दिखाई देगी जब नीचे "फ़ोटो की अनुमति" दी जाएगी। बिना अनुमति के फ़ोटो नहीं दिखाई जाती।') + '</p>' +
-
-        '<label class="field-label">6. मेरा सपना (क्या बनना चाहते हैं?)</label>' +
+        '<label class="field-label">5. मेरा सपना (क्या बनना चाहते हैं?)</label>' +
         '<div class="dream-grid" id="dreamGrid">' + dreamCards + '</div>' +
 
         '<h3 class="section-title">जानकारी क्यों माँगी जाती है?</h3>' +
@@ -733,14 +791,29 @@
         '<input class="field" id="pfParentName" value="' + esc(cons.parentName || '') + '" placeholder="जैसे: श्रीमती सुनीता शर्मा">' +
         '<label class="field-label">बच्चे से संबंध <span class="req">*</span></label>' +
         '<select class="field" id="pfRelationship">' + relOpts + '</select>' +
+        '<label class="field-label">संपर्क जानकारी (Contact — केवल आवश्यक हो तो)</label>' +
+        '<input class="field" id="pfParentContact" value="' + esc(cons.parentContact || '') + '" placeholder="फ़ोन नंबर (वैकल्पिक)" maxlength="15" inputmode="tel">' +
+        '<p class="note">संपर्क जानकारी वैकल्पिक है — केवल आपात स्थिति में संपर्क के लिए रखी जाती है।</p>' +
         '<label class="check-row mandatory"><input type="checkbox" id="pfParentConsent"' + (cons.parentConsent ? ' checked' : '') + '>' +
           '<span>मैं अभिभावक हूँ और मेरे बच्चे की उपरोक्त जानकारी इस ऐप में शैक्षिक उपयोग के लिए रखने की सहमति देता/देती हूँ। <span class="req">*</span></span></label>' +
 
-        '<h3 class="section-title">फ़ोटो की अनुमति (वैकल्पिक / Optional)</h3>' +
+        '<h3 class="section-title">7. बच्चे की फ़ोटो और फ़ोटो-अनुमति (Parent की अनुमति के बाद)</h3>' +
+        '<p class="note">यह विकल्प जानबूझकर यहाँ रखा गया है — <strong>पहले ऊपर अभिभावक की सहमति दर्ज करें</strong>, फिर ही फ़ोटो की अनुमति और फ़ोटो अपलोड का विकल्प खुलेगा।</p>' +
         '<label class="check-row"><input type="checkbox" id="pfPhotoConsent"' + (hasPhotoConsent ? ' checked' : '') + '>' +
           '<span>मैं अपने बच्चे की फोटो को उज्ज्वल बालमित्र लर्निंग प्लेटफॉर्म पर दिखाने की अनुमति देता/देती हूँ। ' +
           '<span class="muted small">(I give permission for my child\'s photograph to be displayed within the Ujjawal बालमित्र learning platform.)</span></span></label>' +
-        '<p class="note">यह अनुमति पूरी तरह वैकल्पिक है। अनुमति न देने पर भी पंजीकरण और सीखना जारी रहेगा — बस फ़ोटो नहीं दिखाई जाएगी। अनुमति व्यवस्थापक पैनल से कभी भी वापस ली जा सकती है।</p>' +
+        '<div class="photo-row" id="pfPhotoRow">' +
+          '<div id="pfPhotoBox">' + avatarHtml({ name: p.name || 'बच्चा', photo: p.photo, dream: p.dream, consent: cons }, 'big') + '</div>' +
+          '<div class="photo-actions">' +
+            '<input type="file" id="pfFile" accept="image/*" class="hidden-input">' +
+            '<button class="btn btn-outline" id="pfUpload">' + IC('camera') + ' फ़ोटो चुनें</button>' +
+            '<button class="btn btn-ghost" id="pfRemove">' + IC('bin') + ' फ़ोटो हटाएँ</button>' +
+          '</div>' +
+        '</div>' +
+        '<p class="note" id="pfPhotoNote">' + (hasPhotoConsent
+          ? 'फ़ोटो दिखाने की अनुमति दर्ज है। फ़ोटो केवल इसी ऐप में शिक्षक/व्यवस्थापक को दिखती है।'
+          : 'फ़ोटो तभी दिखाई देगी जब ऊपर "फ़ोटो-सहमति" दी जाएगी। बिना अनुमति के फ़ोटो नहीं दिखाई जाती।') + '</p>' +
+        '<p class="note">फ़ोटो-अनुमति पूरी तरह वैकल्पिक है। न देने पर भी पंजीकरण और सीखना जारी रहेगा — बस फ़ोटो नहीं दिखाई जाएगी। अनुमति व्यवस्थापक पैनल से कभी भी वापस ली जा सकती है।</p>' +
 
         '<div class="row-actions">' +
           '<button class="btn btn-ghost" id="pfCancel">रद्द करें</button>' +
@@ -767,10 +840,13 @@
     $('pfDob').oninput = refreshAge;
 
     function refreshPhotoNote() {
+      var parentOk = $('pfParentConsent').checked;
       var ok = $('pfPhotoConsent').checked;
-      $('pfPhotoNote').textContent = ok
-        ? 'फ़ोटो दिखाने की अनुमति दर्ज है। फ़ोटो केवल इसी ऐप में शिक्षक/व्यवस्थापक को दिखती है।'
-        : 'फ़ोटो दिखाई नहीं देगी (अनुमति नहीं)। पंजीकरण और सीखना फिर भी जारी रहेगा।';
+      $('pfPhotoNote').textContent = !parentOk
+        ? 'पहले ऊपर अभिभावक की सहमति दर्ज करें — उसके बिना फ़ोटो की अनुमति नहीं दी जा सकती।'
+        : (ok
+          ? 'फ़ोटो दिखाने की अनुमति दर्ज है। फ़ोटो केवल इसी ऐप में शिक्षक/व्यवस्थापक को दिखती है।'
+          : 'फ़ोटो दिखाई नहीं देगी (अनुमति नहीं)। पंजीकरण और सीखना फिर भी जारी रहेगा।');
     }
     $('pfPhotoConsent').onchange = function () {
       refreshPhotoNote();
@@ -779,8 +855,20 @@
         $('pfPhotoBox').innerHTML = avatarHtml({ name: 'बच्चा', photo: null, dream: chosen, consent: {} }, 'big');
       }
     };
+    $('pfParentConsent').onchange = function () {
+      if (!$('pfParentConsent').checked && $('pfPhotoConsent').checked) {
+        $('pfPhotoConsent').checked = false;
+        photoData = null;
+        $('pfPhotoBox').innerHTML = avatarHtml({ name: 'बच्चा', photo: null, dream: chosen, consent: {} }, 'big');
+      }
+      refreshPhotoNote();
+    };
+    refreshPhotoNote();
 
     $('pfUpload').onclick = function () {
+      if (!$('pfParentConsent').checked) {
+        return toast('पहले अभिभावक की सहमति दर्ज करें, फिर फ़ोटो जोड़ें।', 'err');
+      }
       if (!$('pfPhotoConsent').checked) {
         return toast('फ़ोटो जोड़ने से पहले अभिभावक की फ़ोटो-अनुमति चुनें।', 'err');
       }
@@ -810,10 +898,11 @@
       var school = $('pfSchool').value.trim();
       var dob = $('pfDob').value;
       var parentName = $('pfParentName').value.trim();
+      var parentContact = $('pfParentContact').value.trim();
       var relationship = $('pfRelationship').value;
       var termsOk = $('pfTerms').checked;
       var parentOk = $('pfParentConsent').checked;
-      var photoOk = $('pfPhotoConsent').checked;
+      var photoOk = $('pfPhotoConsent').checked && parentOk;
 
       if (name.length < 2) return toast('कृपया बच्चे का नाम लिखें।', 'err');
       if (!className) return toast('कृपया कक्षा चुनें।', 'err');
@@ -836,6 +925,7 @@
         updatedAt: Date.now(),
         parentName: parentName,
         relationship: relationship,
+        parentContact: parentContact,
         parentConsent: true,
         photoConsent: photoOk,
         photoConsentAt: photoOk ? (prevCons.photoConsentAt || Date.now()) : null,
@@ -1279,6 +1369,10 @@
     verifyPin: verifyPin,
     verifyMaster: verifyMaster,
     hasMaster: hasMaster,
+    masterName: masterName,
+    MASTER_DEFAULT: MASTER_DEFAULT,
+    verifyAdminCredentials: verifyAdminCredentials,
+    verifyTeacherCredentials: verifyTeacherCredentials,
     askPin: askPin,
     withFacilitator: withFacilitator,
     getProfile: getProfile,
@@ -1288,6 +1382,9 @@
     saveProfiles: saveProfiles,
     saveSettings: saveSettings,
     saveLabs: saveLabs,
+    saveTeachers: saveTeachers,
+    saveAdmins: saveAdmins,
+    saveSessions: saveSessions,
     loadAll: loadAll,
     modulePercent: modulePercent,
     calcAge: calcAge,
@@ -1297,6 +1394,8 @@
     todayISO: todayISO,
     photoAllowed: photoAllowed,
     consentOf: consentOf,
+    maskAadhaar: maskAadhaar,
+    formatAadhaar: formatAadhaar,
     classList: classList,
     classLabel: classLabel,
     RELATIONSHIPS: RELATIONSHIPS,
