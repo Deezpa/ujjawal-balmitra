@@ -1593,8 +1593,15 @@
     var mod = C.moduleById(moduleId);
     if (!mod) return go('#/achievements');
 
-    /* केंद्रीय पात्रता इंजन — वास्तविक कौशल-रिकॉर्ड से */
-    var elig = checkEligibility(p, moduleId);
+    /* पहले देखें: क्या प्रमाणपत्र पहले से जारी है?
+       जारी प्रमाणपत्र पुनः-डाउनलोड योग्य रहता है (नियम: जारी ID अपरिवर्तित) */
+    var existingCert = null;
+    (data.certificates || []).forEach(function (c) {
+      if (c.childId === p.id && c.moduleId === moduleId && c.status !== 'superseded') existingCert = c;
+    });
+
+    /* नई जारीकरण हेतु केंद्रीय पात्रता इंजन — वास्तविक कौशल-रिकॉर्ड से */
+    var elig = existingCert ? { eligible: true, reasons: [], detail: {} } : checkEligibility(p, moduleId);
     if (!elig.eligible) {
       var A2 = { idn: identityOf(p) };
       view().innerHTML =
@@ -1997,54 +2004,192 @@
   }
 
   /* ================= स्क्रीन: उपलब्धियाँ ================= */
+  /* ============ Phase 2: My Achievements / Learning Dashboard ============ */
+  /* मॉड्यूल स्थिति — केवल केंद्रीय इंजन के परिणाम से (दूसरी गणना नहीं) */
+  function moduleStatusInfo(p, mod) {
+    var S = global.Skills;
+    var elig = S.evaluateEligibility({
+      profile: p, moduleId: mod.id, settings: data.settings, teachers: data.teachers || []
+    });
+    var cert = null;
+    (data.certificates || []).forEach(function (c) {
+      if (c.childId === p.id && c.moduleId === mod.id && c.status !== 'superseded') cert = c;
+    });
+    var d = elig.detail;
+    var total = d.mandatoryTotal;
+    var verified = d.verifiedCount;
+    var skills = S.skillsOfModule(mod.id).filter(function (s) { return s.active; });
+    var stat = skills.map(function (sk) {
+      var rec = p.skills && p.skills[sk.id];
+      return { skill: sk, rec: rec || S.skillRecord(p, sk.id) };
+    });
+    var completed = stat.filter(function (x) { return x.rec.status === 'COMPLETED'; }).length;
+    var inProgress = stat.filter(function (x) {
+      return x.rec.status === 'INTRODUCED' || x.rec.status === 'PRACTISED';
+    }).length;
+    var awaiting = stat.filter(function (x) { return x.rec.status === 'COMPLETED'; }).length;
+    var remaining = stat.filter(function (x) {
+      return x.rec.status === 'NOT_STARTED' && x.skill.mandatory;
+    }).length;
+
+    /* प्रदर्शन स्थिति — इंजन के उत्तर से (स्वतंत्र गणना नहीं) */
+    var label, kind;
+    if (cert) { label = 'Certificate Issued · प्रमाणपत्र जारी'; kind = 'issued'; }
+    else if (elig.eligible) { label = 'Eligible for Certificate · प्रमाणपत्र हेतु पात्र'; kind = 'eligible'; }
+    else if (elig.reasons.length && elig.reasons.every(function (r) { return r.indexOf('सत्यापित नहीं') > -1 || r.indexOf('अधिकृत शिक्षक') > -1; })) {
+      label = 'Awaiting Skill Verification · कौशल सत्यापन बाकी'; kind = 'awaiting';
+    } else if ((data.settings && data.settings.requireApprovalForCertificate) &&
+               (p.identity && p.identity.status) !== 'approved' && d.verifiedCount === d.mandatoryTotal) {
+      label = 'Pending Identity Approval · पहचान स्वीकृति बाकी'; kind = 'identity';
+    } else if (stat.some(function (x) { return x.rec.status !== 'NOT_STARTED'; })) {
+      label = 'Learning In Progress · सीखने में प्रगति'; kind = 'progress';
+    } else if (elig.reasons.length && elig.reasons.some(function (r) { return r.indexOf('अपवाद') > -1; })) {
+      label = 'Blocked · अवरुद्ध'; kind = 'blocked';
+    } else {
+      label = 'Learning Not Started · सीखना शुरू नहीं'; kind = 'notstarted';
+    }
+
+    return {
+      elig: elig, cert: cert, label: label, kind: kind,
+      total: total, verified: verified, completed: completed,
+      inProgress: inProgress, awaiting: awaiting, remaining: remaining,
+      stat: stat, pct: total ? Math.round((verified / total) * 100) : 0
+    };
+  }
+
+  /* बाल-अनुकूल डैशबोर्ड HTML — बच्चे/शिक्षक/व्यवस्थापक सबके लिए
+     opts: { role: 'child'|'teacher'|'admin', showCert: bool } */
+  function learningDashboardHtml(p, opts) {
+    opts = opts || {};
+    var role = opts.role || 'child';
+    var showCert = opts.showCert !== false && role === 'child';
+    var centre = (data.settings && data.settings.labName) || 'यह केंद्र';
+    var age = ageOfProfile(p);
+
+    /* छात्र पहचान */
+    var identity =
+      '<div class="card dash-identity">' +
+        avatarHtml(p, 'big') +
+        '<div class="grow">' +
+          '<h2>' + esc(p.name) + '</h2>' +
+          '<p class="dash-sid">छात्र ID (Student ID): <strong>' + esc(p.studentId || '—') + '</strong></p>' +
+          '<p class="muted small">' + esc(classLabel(p.className) || 'कक्षा —') +
+            (p.school ? ' · ' + esc(p.school) : '') + ' · ' + esc(centre) + '</p>' +
+          (age ? '<p class="muted small">उम्र: ' + esc(formatAge(age)) + '</p>' : '') +
+        '</div>' +
+      '</div>';
+
+    /* सीखने का सारांश */
+    var infos = C.modules.map(function (m) { return moduleStatusInfo(p, m); });
+    var started = infos.filter(function (i) { return i.kind !== 'notstarted'; }).length;
+    var inProg = infos.filter(function (i) { return i.kind === 'progress' || i.kind === 'awaiting' || i.kind === 'identity'; }).length;
+    var doneMods = infos.filter(function (i) { return i.cert || i.elig.eligible; }).length;
+    var issued = infos.filter(function (i) { return !!i.cert; }).length;
+
+    var overview =
+      '<div class="stat-grid">' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('book') + '</div><div class="stat-num">3</div><div class="stat-label">कुल मॉड्यूल</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('hand') + '</div><div class="stat-num">' + started + '</div><div class="stat-label">शुरू किए</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('clock') + '</div><div class="stat-num">' + inProg + '</div><div class="stat-label">प्रगति में</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('check') + '</div><div class="stat-num">' + doneMods + '</div><div class="stat-label">पूर्ण/पात्र</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('medal') + '</div><div class="stat-num">' + issued + '</div><div class="stat-label">प्रमाणपत्र जारी</div></div>' +
+      '</div>';
+
+    /* मॉड्यूल कार्ड */
+    var cards = infos.map(function (i, idx) {
+      var m = C.modules[idx];
+      var skillRows = i.stat.map(function (x) {
+        var hi = global.Skills.STATUS_HI[x.rec.status] || x.rec.status;
+        var isVerified = x.rec.status === 'VERIFIED';
+        return '<li class="skill-line">' +
+          '<span class="tick">' + IC(isVerified ? 'check' : (x.rec.status === 'COMPLETED' ? 'clock' : 'warning')) + '</span>' +
+          '<div class="grow"><strong>' + esc(x.skill.name) + '</strong>' +
+          '<br><span class="small muted">' + esc(x.skill.objective) + '</span></div>' +
+          '<span class="skill-status st-' + x.rec.status + '">' + hi + '</span>' +
+          (x.rec.status === 'COMPLETED' ? '<span class="chip off tiny">सत्यापन बाकी</span>' : '') +
+          (x.rec.learningDate && x.rec.status !== 'NOT_STARTED' ? '<br><span class="small muted">सीखा: ' + esc(formatDate(x.rec.learningDate)) + '</span>' : '') +
+          (isVerified && x.rec.verificationDate ? '<br><span class="small muted">सत्यापित: ' + esc(formatDate(x.rec.verificationDate)) + '</span>' : '') +
+        '</li>';
+      }).join('');
+
+      return '<div class="module-dash-card">' +
+        '<div class="dash-card-head" style="border-color:' + m.color + '">' +
+          '<div class="module-icon">' + IC(m.icon) + '</div>' +
+          '<div class="grow">' +
+            '<h3>' + esc(m.titleEn) + '</h3>' +
+            '<p class="small muted">' + esc(m.title) + ' — ' + esc(m.tagline) + '</p>' +
+          '</div>' +
+          '<span class="chip ' + (i.kind === 'issued' || i.kind === 'eligible' ? 'on' : (i.kind === 'blocked' ? 'off' : 'id-pending')) + '">' + esc(i.label) + '</span>' +
+        '</div>' +
+        '<div class="dash-progress">' +
+          '<div class="progress tall"><div class="progress-fill" style="width:' + i.pct + '%;background:' + m.color + '"></div></div>' +
+          '<span class="small muted">' + i.verified + '/' + i.total + ' कौशल सत्यापित (' + i.pct + '%)</span>' +
+        '</div>' +
+        '<div class="dash-chips">' +
+          '<span class="chip on">' + i.verified + ' सत्यापित</span>' +
+          '<span class="chip id-pending">' + i.awaiting + ' सत्यापन बाकी</span>' +
+          '<span class="chip id-pending">' + i.inProgress + ' अभ्यास/परिचित</span>' +
+          '<span class="chip off">' + i.remaining + ' बाकी अनिवार्य</span>' +
+        '</div>' +
+        '<details class="skill-details"><summary>कौशल देखें (विस्तार)</summary>' +
+          '<ul class="point-list compact">' + skillRows + '</ul>' +
+          (role === 'child' ? '<p class="note small">टिप्पणी: सत्यापन बाकी कौशल आपके शिक्षक जाँचकर पूरा करेंगे — यह सामान्य है।</p>' : '') +
+        '</details>' +
+        (showCert ? certSectionHtml(p, m, i) : '') +
+      '</div>';
+    }).join('');
+
+    return identity + overview + '<div class="dash-modules">' + cards + '</div>';
+  }
+
+  function certSectionHtml(p, m, info) {
+    if (info.cert) {
+      var c = info.cert;
+      return '<div class="cert-mini">' +
+        '<div class="cert-mini-head">' + IC('medal') + ' जारी प्रमाणपत्र</div>' +
+        '<div class="cert-mini-grid">' +
+          '<span>शीर्षक: <strong>' + esc(c.moduleName || m.titleEn) + '</strong></span>' +
+          '<span>प्रमाणपत्र ID: <strong>' + esc(c.certId) + '</strong></span>' +
+          '<span>छात्र ID: <strong>' + esc(c.studentId || p.studentId || '—') + '</strong></span>' +
+          '<span>मॉड्यूल: <strong>' + esc(m.title) + '</strong></span>' +
+          '<span>पूर्णता तिथि: ' + esc(formatDate(c.completionDate)) + '</span>' +
+          '<span>जारी तिथि: ' + esc(formatDate(c.issueDate)) + '</span>' +
+        '</div>' +
+        '<div class="row-actions tight">' +
+          '<button class="btn btn-primary" data-go="#/certificate/' + m.id + '">' + IC('download') + ' PDF डाउनलोड / पुनः-डाउनलोड</button>' +
+        '</div>' +
+      '</div>';
+    }
+    return '';
+  }
+
   function renderAchievements() {
     var p = currentProfile();
     if (!p) return go('#/profiles');
 
-    var ms = Object.keys(C.milestones).map(function (key) {
-      var got = p.milestones && p.milestones[key];
-      return '<div class="ms-card big' + (got ? ' earned' : '') + '">' +
-        '<div class="ms-icon">' + IC(got ? 'medal' : 'lock') + '</div>' +
-        '<strong>' + esc(C.milestones[key].label) + '</strong>' +
-        '<p class="small muted">' + esc(C.milestones[key].text) + '</p>' +
-        '<span class="small muted">' + (got ? 'पूरा हुआ · ' + formatDate(got) : 'अभी बाकी है') + '</span>' +
-      '</div>';
-    }).join('');
-
-    var activities = [];
-    C.modules.forEach(function (mod) {
-      var pr = p.progress && p.progress[mod.id];
-      if (!pr) return;
-      mod.steps.forEach(function (step) {
-        if ((step.type === 'activity' || step.type === 'practical') && step.activity) {
-          if (pr.activities[step.activity.id]) {
-            activities.push('<li><span class="tick">' + IC('check') + '</span>' + esc(mod.title) + ' — ' + esc(step.activity.title) + '</li>');
-          }
-        }
-      });
-    });
-
     view().innerHTML =
       '<div class="page-head">' +
-        '<h2>' + esc(p.name) + ' की सीखने की यात्रा</h2>' +
-        '<p class="muted">यहाँ कोई रैंकिंग या तुलना नहीं है — केवल आपकी अपनी प्रगति है।</p>' +
+        '<h2>' + esc(p.name) + ' की सीखने की यात्रा · My Achievements</h2>' +
+        '<p class="muted">यहाँ कोई रैंकिंग या तुलना नहीं — केवल आपकी अपनी प्रगति है।</p>' +
       '</div>' +
-      '<div class="ms-grid big">' + ms + '</div>' +
-      '<h3 class="section-title">पूरी की गई गतिविधियाँ</h3>' +
-      (activities.length
-        ? '<ul class="point-list card">' + activities.join('') + '</ul>'
-        : '<div class="card empty-state"><p class="muted">अभी कोई गतिविधि पूरी नहीं हुई। पहला अध्याय शुरू करो!</p></div>') +
+      learningDashboardHtml(p, { role: 'child', showCert: true }) +
 
-      '<h3 class="section-title">प्रमाणपत्र (Certificates)</h3>' +
-      certificateCardsHtml(p) +
+      '<h3 class="section-title">सीखने के माइलस्टोन</h3>' +
+      '<div class="ms-grid big">' + Object.keys(C.milestones).map(function (key) {
+        var got = p.milestones && p.milestones[key];
+        return '<div class="ms-card big' + (got ? ' earned' : '') + '">' +
+          '<div class="ms-icon">' + IC(got ? 'medal' : 'lock') + '</div>' +
+          '<strong>' + esc(C.milestones[key].label) + '</strong>' +
+          '<p class="small muted">' + esc(C.milestones[key].text) + '</p>' +
+          '<span class="small muted">' + (got ? 'पूरा हुआ · ' + formatDate(got) : 'अभी बाकी है') + '</span>' +
+        '</div>';
+      }).join('') + '</div>' +
 
       '<div class="row-actions">' +
         '<button class="btn btn-ghost" data-go="#/home">' + IC('home') + ' होम</button>' +
         '<button class="btn btn-primary" data-go="#/learn">सीखना जारी रखें</button>' +
       '</div>';
     bindGo();
-    var certBtn = $('certPrint');
-    if (certBtn) certBtn.onclick = function () { window.print(); };
   }
 
   /* ================= स्क्रीन: मदद / गोपनीयता ================= */
@@ -2168,6 +2313,8 @@
     saveSkillConfig: saveSkillConfig,
     saveAuditLog: saveAuditLog,
     applySkillConfig: applySkillConfig,
+    learningDashboardHtml: learningDashboardHtml,
+    moduleStatusInfo: moduleStatusInfo,
     loadAll: loadAll,
     modulePercent: modulePercent,
     calcAge: calcAge,

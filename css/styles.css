@@ -146,6 +146,7 @@ body {
 
 h2 { font-size: 1.65rem; margin: 0 0 10px; }
 h3 { font-size: 1.22rem; margin: 0 0 10px; }
+h3 svg { width: 28px; height: 28px; vertical-align: middle; margin-right: 6px; }
 h4 { margin: 0 0 6px; }
 
 .section-title {
@@ -1407,6 +1408,120 @@ table.records tr:hover td { background: #FFF9EF; }
 
 .sign-img { width: 130px; height: 52px; flex: none; }
 .sign-img img { width: 100%; height: 100%; object-fit: contain; }
+
+/* ---------------- Phase 2: My Learning Dashboard ---------------- */
+.dash-identity {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  background: linear-gradient(120deg, #FFF1DC 0%, #E4F4FF 100%);
+  flex-wrap: wrap;
+}
+
+.dash-sid {
+  background: #fff;
+  display: inline-block;
+  border-radius: 999px;
+  padding: 4px 14px;
+  border: 2px solid var(--orange);
+  font-size: 0.92rem;
+}
+
+.dash-modules { display: flex; flex-direction: column; gap: 16px; }
+
+.module-dash-card {
+  background: #fff;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 18px;
+}
+
+.dash-card-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-left: 8px solid var(--orange);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: #FBFAF7;
+  flex-wrap: wrap;
+}
+
+.dash-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.dash-progress .progress { flex: 1 1 auto; }
+
+.dash-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip.tiny { font-size: 0.72rem; padding: 2px 8px; }
+
+.skill-details {
+  background: #FBFAF7;
+  border-radius: 12px;
+  padding: 10px 14px;
+  border: 2px solid var(--line);
+}
+
+.skill-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.skill-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #fff;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.skill-status {
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.st-NOT_STARTED { background: #ECECEC; color: #666; }
+.st-INTRODUCED { background: #FFF3D6; color: #7A5A17; }
+.st-PRACTISED { background: #E4F4FF; color: var(--blue-dark); }
+.st-COMPLETED { background: #EDE6FD; color: #5B3FA8; }
+.st-VERIFIED { background: var(--green); color: #fff; }
+
+.cert-mini {
+  background: #F1FBF5;
+  border: 2px solid var(--green);
+  border-radius: 14px;
+  padding: 14px;
+  margin-top: 12px;
+}
+
+.cert-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  color: var(--green-dark);
+  margin-bottom: 8px;
+}
+
+.cert-mini-head svg { width: 26px; height: 26px; }
+
+.cert-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px 16px;
+  font-size: 0.9rem;
+}
+
+.dash-wrap .stat-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 
 @media print {
   .topbar, .footer, .admin-tabs, .admin-actions, .row-actions, .toast, .modal { display: none !important; }

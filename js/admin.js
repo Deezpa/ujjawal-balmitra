@@ -260,6 +260,7 @@
       case 'lab': return renderLabReport(arg);
       case 'teachers': return renderTeachers();
       case 'teacher-view': return renderTeacherPanel();
+      case 'progress': return renderProgressOverview();
       case 'children': return renderChildren();
       case 'child': return renderChild(arg);
       case 'settings': return renderSettings();
@@ -282,6 +283,7 @@
         '<button class="tab master" data-go="#/admin/master">मास्टर डैशबोर्ड — सभी गतिविधियाँ</button>' +
         '<button class="tab labs" data-go="#/admin/labs">लैब डेटा — अपलोड और रिपोर्ट</button>' +
         '<button class="tab" data-go="#/admin/teachers">शिक्षक प्रोफ़ाइल</button>' +
+        '<button class="tab" data-go="#/admin/progress">प्रगति अवलोकन</button>' +
         '<button class="tab" data-go="#/admin/children">बच्चों के रिकॉर्ड</button>' +
         '<button class="tab" data-go="#/admin/settings">सेटिंग्स और बैकअप</button>' +
       '</div>' +
@@ -401,6 +403,7 @@
         '<td>' + identityChip(p) + '</td>' +
         '<td class="row-actions tight">' +
           '<button class="btn btn-outline small-btn" data-session="' + esc(p.id) + '">सत्र दर्ज</button>' +
+          '<button class="btn btn-green small-btn" data-progress="' + esc(p.id) + '">प्रगति</button>' +
           '<button class="btn btn-primary small-btn" data-skills="' + esc(p.id) + '">कौशल</button>' +
           (A.identityStatus(p).key === 'pending_verification'
             ? '<button class="btn btn-green small-btn" data-verify="' + esc(p.id) + '">पहचान सत्यापन</button>'
@@ -499,6 +502,20 @@
             renderTeacherPanel();
           });
         };
+      };
+    });
+
+    /* शिक्षक: सीखने की प्रोफ़ाइल (मॉड्यूल-वार प्रगति + कौशल स्थिति, केवल पठन) */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-progress]'), function (n) {
+      n.onclick = function () {
+        var child = A.getProfile(n.getAttribute('data-progress'));
+        if (!child) return;
+        A.openModal(
+          '<h3>सीखने की प्रोफ़ाइल — ' + esc(child.name) + '</h3>' +
+          '<div class="dash-wrap">' + A.learningDashboardHtml(child, { role: 'teacher', showCert: false }) + '</div>' +
+          '<p class="note small">शिक्षक केवल देख/सत्यापित कर सकते हैं — छात्र ID या प्रमाणपत्र रिकॉर्ड नहीं बदल सकते।</p>' +
+          '<div class="modal-actions"><button class="btn btn-primary" id="dpClose">बंद करें</button></div>');
+        el('dpClose').onclick = A.closeModal;
       };
     });
 
@@ -2105,6 +2122,119 @@
       '<p class="small muted">Skill IDs स्थायी हैं — नाम/उद्देश्य/अनिवार्यता बदल सकते हैं, IDs कभी नहीं। ' +
       'पाठ्यक्रम यहाँ से समायोजित करें।</p>' +
       '<div class="row-actions tight"><button class="btn btn-primary" id="skillCfgSave">कौशल सेटिंग सहेजें</button></div></div>';
+  }
+
+  /* ============ प्रगति अवलोकन (Centre Admin / Master) ============ */
+  function renderProgressOverview() {
+    var A = global.App;
+    var S = global.Skills;
+
+    /* फ़िल्टर */
+    var fClass = (A.state.progressFilter && A.state.progressFilter.className) || '';
+    var fTeacher = (A.state.progressFilter && A.state.progressFilter.teacherId) || '';
+
+    var rows = [];
+    var pendingList = [];
+    A.data.profiles.forEach(function (p) {
+      if (fClass && String(p.className) !== fClass) return;
+      if (fTeacher && (p.teacherId || '') !== fTeacher) return;
+      var tName = '';
+      (A.data.teachers || []).forEach(function (t) { if (t.id === p.teacherId) tName = t.name; });
+      var mods = C.modules.map(function (m) {
+        var i = A.moduleStatusInfo(p, m);
+        return { m: m, i: i };
+      });
+      var awaitingCount = 0;
+      mods.forEach(function (x) { awaitingCount += x.i.awaiting; });
+      if (awaitingCount > 0) {
+        pendingList.push({ name: p.name, sid: p.studentId, count: awaitingCount });
+      }
+      rows.push('<tr>' +
+        '<td><strong>' + esc(p.studentId || '—') + '</strong></td>' +
+        '<td>' + esc(p.name) + '</td>' +
+        '<td>' + esc(A.classLabel(p.className) || '—') + '</td>' +
+        '<td>' + esc(tName || '—') + '</td>' +
+        mods.map(function (x) {
+          return '<td><div class="progress tall"><div class="progress-fill" style="width:' + x.i.pct + '%;background:' + x.m.color + '"></div></div>' +
+            '<span class="tiny muted">' + x.i.verified + '/' + x.i.total + '</span></td>';
+        }).join('') +
+        '<td>' + (awaitingCount ? '<span class="chip id-pending">' + awaitingCount + ' सत्यापन बाकी</span>' : '—') + '</td>' +
+        '<td><span class="small">' + mods.map(function (x) { return esc(x.m.title.split(' ')[0]) + ': ' + esc(x.i.label.split('·')[0].trim()); }).join('<br>') + '</span></td>' +
+      '</tr>');
+    });
+
+    var certs = (A.data.certificates || []);
+    var crossCentre = '';
+    if (A.state.masterLoggedIn && (A.data.labs || []).length) {
+      crossCentre = '<h3 class="section-title">अन्य केंद्रों की प्रगति (Cross-centre Overview)</h3>' +
+        '<div class="card table-card"><table class="records"><thead><tr><th>केंद्र</th><th>बच्चे</th><th>कौशल रिकॉर्ड</th><th>सत्यापित</th><th>सत्यापन बाकी</th><th>प्रमाणपत्र</th></tr></thead><tbody>' +
+        (A.data.labs || []).map(function (lab) {
+          var sk = 0, ver = 0, cer = 0;
+          (lab.profiles || []).forEach(function (p) {
+            Object.keys(p.skills || {}).forEach(function (k) {
+              sk++;
+              if (p.skills[k].status === 'VERIFIED') ver++;
+            });
+            cer += (lab.certificatesCount || 0);
+          });
+          return '<tr><td><strong>' + esc(lab.name) + '</strong></td><td>' + (lab.profiles || []).length + '</td>' +
+            '<td>' + sk + '</td><td>' + ver + '</td><td>' + (sk - ver) + '</td><td>' + cer + '</td></tr>';
+        }).join('') + '</tbody></table>' +
+        '<p class="small muted">केंद्र-वार विस्तृत डेटा "लैब डेटा" टैब से अपलोड/देखें।</p></div>';
+    }
+
+    adminShell('प्रगति अवलोकन (Learning Progress Overview)',
+      '<div class="card">' +
+        '<h3>' + IC('hand') + ' फ़िल्टर</h3>' +
+        '<div class="toolbar">' +
+          '<select class="field" id="pfClass" style="max-width:200px">' +
+            '<option value="">सभी कक्षाएँ</option>' +
+            A.classList().map(function (c) {
+              return '<option value="' + c + '"' + (fClass === c ? ' selected' : '') + '>' + A.classLabel(c) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="field" id="pfTeacher" style="max-width:240px">' +
+            '<option value="">सभी शिक्षक</option>' +
+            (A.data.teachers || []).map(function (t) {
+              return '<option value="' + esc(t.id) + '"' + (fTeacher === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<button class="btn btn-primary" id="pfApply">लागू करें</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<h3 class="section-title">बच्चों की प्रगति (Student-wise, Module-wise)</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr>' +
+      '<th>छात्र ID</th><th>नाम</th><th>कक्षा</th><th>शिक्षक</th>' +
+      C.modules.map(function (m) { return '<th>' + esc(m.title.split(' ')[0]) + '</th>'; }).join('') +
+      '<th>लंबित</th><th>पात्रता स्थिति</th></tr></thead><tbody>' +
+      (rows.join('') || '<tr><td colspan="8">कोई रिकॉर्ड नहीं</td></tr>') +
+      '</tbody></table></div>' +
+
+      '<h3 class="section-title">कौशल सत्यापन बाकी (Pending Verification)</h3>' +
+      '<div class="card">' +
+        (pendingList.length
+          ? '<ul class="point-list">' + pendingList.map(function (x) {
+              return '<li><span class="tick">' + IC('clock') + '</span><div><strong>' + esc(x.name) + '</strong> (' + esc(x.sid) + ') — ' + x.count + ' कौशल सत्यापन बाकी</div></li>';
+            }).join('') + '</ul>'
+          : '<p class="muted">कोई लंबित सत्यापन नहीं।</p>') +
+      '</div>' +
+
+      '<h3 class="section-title">जारी प्रमाणपत्र (Certificate Overview)</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr><th>प्रमाणपत्र ID</th><th>बच्चा</th><th>मॉड्यूल</th><th>जारी तिथि</th><th>स्थिति</th></tr></thead><tbody>' +
+      (certs.length ? certs.map(function (c) {
+        return '<tr><td><strong>' + esc(c.certId) + '</strong></td><td>' + esc(c.childName) + '</td>' +
+          '<td>' + esc(c.moduleName || c.moduleCode) + '</td><td>' + esc(A.formatDate(c.issueDate)) + '</td>' +
+          '<td><span class="chip on">' + esc(c.status || 'issued') + '</span></td></tr>';
+      }).join('') : '<tr><td colspan="5">कोई प्रमाणपत्र जारी नहीं</td></tr>') +
+      '</tbody></table></div>' +
+
+      crossCentre);
+
+    el('pfApply').onclick = function () {
+      A.state.progressFilter = { className: el('pfClass').value, teacherId: el('pfTeacher').value };
+      renderProgressOverview();
+    };
   }
 
   function renderChildren() {
