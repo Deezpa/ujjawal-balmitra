@@ -103,12 +103,23 @@
       return Store.get('auditLog', []);
     }).then(function (al) {
       data.auditLog = al || [];
+      return Store.get('classSessions', []);
+    }).then(function (cs) {
+      data.classSessions = cs || [];
+      return Store.get('attendance', []);
+    }).then(function (at) {
+      data.attendance = at || [];
+      return Store.get('followups', []);
+    }).then(function (fu) {
+      data.followups = fu || [];
       applySkillConfig();
       return migrateData();
     }).then(function () {
       return ensureMasterDefault();
     }).then(function () {
       return migrateSkillData();
+    }).then(function () {
+      return migrateAttendanceData();
     }).then(function () {
       return data;
     });
@@ -1417,6 +1428,33 @@
     return Store.set('auditLog', data.auditLog || []);
   }
 
+  function saveClassSessions() {
+    return Store.set('classSessions', data.classSessions || []);
+  }
+
+  function saveAttendance() {
+    return Store.set('attendance', data.attendance || []);
+  }
+
+  function saveFollowups() {
+    return Store.set('followups', data.followups || []);
+  }
+
+  /* ============ उपस्थिति डेटा सुरक्षित माइग्रेशन (Phase 3) ============
+     - नामांकन-तिथि (enrolledAt) डिफ़ॉल्ट: प्रोफ़ाइल निर्माण तिथि
+     - पुराना डेटा अपरिवर्तित; दोहराने-योग्य (idempotent)
+     - कोई उपस्थिति स्वतः नहीं बनती; कोई इतिहास नहीं मिटता */
+  function migrateAttendanceData() {
+    var changed = false;
+    data.profiles.forEach(function (p) {
+      if (typeof p.enrolledAt === 'undefined') {
+        p.enrolledAt = p.createdAt || Date.now();
+        changed = true;
+      }
+    });
+    return changed ? saveProfiles() : Promise.resolve();
+  }
+
   /* ============ कौशल डेटा सुरक्षित माइग्रेशन (Phase 1) ============
      - मौजूदा गतिविधि-प्रगति को कौशलों से जोड़ा जाता है
      - पुरानी गतिविधि पूर्ण हो तो कौशल = COMPLETED (प्रमाण के आधार पर)
@@ -2142,6 +2180,85 @@
     return identity + overview + '<div class="dash-modules">' + cards + '</div>';
   }
 
+  /* ============ उपस्थिति अनुभाग (बच्चे की प्रोफ़ाइल — सीखने से अलग) ============ */
+  function attendanceSectionHtml(p, filter) {
+    var A = global.Attendance;
+    var store = { classSessions: data.classSessions, attendance: data.attendance, profiles: data.profiles };
+    filter = filter || {};
+    var summary = A.attendanceSummary(p, store, filter);
+    var now = new Date();
+    var week = A.weekRange(A.ymd(now));
+    var month = A.monthRange(A.ymd(now).slice(0, 7));
+    var weekSum = A.attendanceSummary(p, store, { from: week.from, to: week.to });
+    var monthSum = A.attendanceSummary(p, store, { from: month.from, to: month.to });
+    var fu = A.followUpFor(p, store, {});
+
+    var rows = (data.classSessions || []).filter(function (s) {
+      if (s.status === 'CANCELLED') return false;
+      if (!A.childEligible(p, s)) return false;
+      if (filter.from && s.date < filter.from) return false;
+      if (filter.to && s.date > filter.to) return false;
+      if (filter.moduleId && s.moduleId !== filter.moduleId) return false;
+      return true;
+    }).sort(function (x, y) { return x.date < y.date ? 1 : -1; }).map(function (s) {
+      var rec = A.findAttendance(data, s.sessionId, p.studentId || p.id);
+      var tName = '';
+      (data.teachers || []).forEach(function (t) { if (t.id === s.teacherId) tName = t.name; });
+      var mod = C.moduleById(s.moduleId);
+      var st = rec ? rec.status : null;
+      return '<tr>' +
+        '<td>' + esc(s.date) + '</td>' +
+        '<td><strong>' + esc(s.sessionId) + '</strong></td>' +
+        '<td>' + esc(mod ? mod.title : (s.moduleId || '—')) + '</td>' +
+        '<td>' + esc(s.topic || '—') + '</td>' +
+        '<td>' + esc(tName || '—') + '</td>' +
+        '<td>' + (st
+          ? '<span class="chip ' + (st === 'PRESENT' ? 'on' : (st === 'EXCUSED' ? 'id-pending' : 'off')) + '">' + esc(A.ATT_HI[st]) + '</span>'
+          : '<span class="chip id-pending">दर्ज नहीं</span>') + '</td>' +
+      '</tr>';
+    }).join('');
+
+    return '<h3 class="section-title">उपस्थिति (Attendance) — सीखने की प्रगति से अलग</h3>' +
+      '<div class="card">' +
+        '<div class="stat-grid">' +
+          '<div class="stat-card"><div class="stat-icon">' + IC('check') + '</div>' +
+            '<div class="stat-num">' + (summary.percentage === null ? 'N/A' : summary.percentage + '%') + '</div>' +
+            '<div class="stat-label">कुल उपस्थिति (' + summary.numerator + '/' + summary.denominator + ')</div></div>' +
+          '<div class="stat-card"><div class="stat-icon">' + IC('clock') + '</div>' +
+            '<div class="stat-num">' + (weekSum.percentage === null ? 'N/A' : weekSum.percentage + '%') + '</div>' +
+            '<div class="stat-label">यह सप्ताह (सोम–रवि): ' + weekSum.numerator + '/' + weekSum.denominator + '</div></div>' +
+          '<div class="stat-card"><div class="stat-icon">' + IC('medal') + '</div>' +
+            '<div class="stat-num">' + (monthSum.percentage === null ? 'N/A' : monthSum.percentage + '%') + '</div>' +
+            '<div class="stat-label">यह महीना: ' + monthSum.numerator + '/' + monthSum.denominator + '</div></div>' +
+          '<div class="stat-card"><div class="stat-icon">' + IC('hand') + '</div>' +
+            '<div class="stat-num">' + summary.present + ' / ' + summary.absent + ' / ' + summary.excused + '</div>' +
+            '<div class="stat-label">उपस्थित / अनुपस्थित / स्वीकृत</div></div>' +
+        '</div>' +
+        (fu.required
+          ? '<div class="note"><strong>FOLLOW-UP REQUIRED · विशेष ध्यान आवश्यक</strong><br>' +
+            'पिछले ' + fu.count + ' सत्रों में अनुपस्थिति — शिक्षक/व्यवस्थापक सहायक अनुवर्ती नोट दर्ज कर सकते हैं। ' +
+            'यह केवल सहायक स्मरण है, कोई दंड नहीं।</div>'
+          : '') +
+        '<div class="toolbar">' +
+          '<input class="field" type="date" id="attFrom" value="' + esc(filter.from || '') + '" style="max-width:170px">' +
+          '<input class="field" type="date" id="attTo" value="' + esc(filter.to || '') + '" style="max-width:170px">' +
+          '<select class="field" id="attMod" style="max-width:220px">' +
+            '<option value="">सभी मॉड्यूल</option>' +
+            C.modules.map(function (m) {
+              return '<option value="' + m.id + '"' + (filter.moduleId === m.id ? ' selected' : '') + '>' + esc(m.title) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<button class="btn btn-primary" id="attApply">फ़िल्टर</button>' +
+        '</div>' +
+        '<div class="table-card"><table class="records"><thead><tr>' +
+        '<th>तिथि</th><th>सत्र ID</th><th>मॉड्यूल</th><th>विषय/कार्य</th><th>शिक्षक</th><th>स्थिति</th>' +
+        '</tr></thead><tbody>' + (rows || '<tr><td colspan="6">कोई सत्र रिकॉर्ड नहीं</td></tr>') + '</tbody></table></div>' +
+        '<p class="small muted">नोट: उपस्थिति प्रतिशत = उपस्थित पात्र आयोजित सत्र ÷ पात्र आयोजित सत्र। ' +
+        'रद्द सत्र, नामांकन से पहले के सत्र और स्वीकृत अनुपस्थिति (EXCUSED) गणना से बाहर। ' +
+        'कोई पात्र सत्र न हो तो N/A दिखता है। यह प्रतिशत सीखने/प्रमाणपत्र से अलग है।</p>' +
+      '</div>';
+  }
+
   function certSectionHtml(p, m, info) {
     if (info.cert) {
       var c = info.cert;
@@ -2173,7 +2290,7 @@
         '<p class="muted">यहाँ कोई रैंकिंग या तुलना नहीं — केवल आपकी अपनी प्रगति है।</p>' +
       '</div>' +
       learningDashboardHtml(p, { role: 'child', showCert: true }) +
-
+      attendanceSectionHtml(p, state.attendanceFilter || {}) +
       '<h3 class="section-title">सीखने के माइलस्टोन</h3>' +
       '<div class="ms-grid big">' + Object.keys(C.milestones).map(function (key) {
         var got = p.milestones && p.milestones[key];
@@ -2190,6 +2307,17 @@
         '<button class="btn btn-primary" data-go="#/learn">सीखना जारी रखें</button>' +
       '</div>';
     bindGo();
+    var attApply = $('attApply');
+    if (attApply) {
+      attApply.onclick = function () {
+        state.attendanceFilter = {
+          from: $('attFrom').value || '',
+          to: $('attTo').value || '',
+          moduleId: $('attMod').value || ''
+        };
+        renderAchievements();
+      };
+    }
   }
 
   /* ================= स्क्रीन: मदद / गोपनीयता ================= */
@@ -2312,6 +2440,9 @@
     checkEligibility: checkEligibility,
     saveSkillConfig: saveSkillConfig,
     saveAuditLog: saveAuditLog,
+    saveClassSessions: saveClassSessions,
+    saveAttendance: saveAttendance,
+    saveFollowups: saveFollowups,
     applySkillConfig: applySkillConfig,
     learningDashboardHtml: learningDashboardHtml,
     moduleStatusInfo: moduleStatusInfo,

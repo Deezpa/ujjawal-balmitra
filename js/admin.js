@@ -261,6 +261,7 @@
       case 'teachers': return renderTeachers();
       case 'teacher-view': return renderTeacherPanel();
       case 'progress': return renderProgressOverview();
+      case 'attendance': return renderAttendanceReports();
       case 'children': return renderChildren();
       case 'child': return renderChild(arg);
       case 'settings': return renderSettings();
@@ -284,6 +285,7 @@
         '<button class="tab labs" data-go="#/admin/labs">लैब डेटा — अपलोड और रिपोर्ट</button>' +
         '<button class="tab" data-go="#/admin/teachers">शिक्षक प्रोफ़ाइल</button>' +
         '<button class="tab" data-go="#/admin/progress">प्रगति अवलोकन</button>' +
+        '<button class="tab" data-go="#/admin/attendance">उपस्थिति और रिपोर्ट</button>' +
         '<button class="tab" data-go="#/admin/children">बच्चों के रिकॉर्ड</button>' +
         '<button class="tab" data-go="#/admin/settings">सेटिंग्स और बैकअप</button>' +
       '</div>' +
@@ -428,6 +430,40 @@
           '<td>' + esc(s.note || '—') + '</td></tr>';
       }).join('');
 
+    /* शिक्षक: सत्र प्रबंधन + उपस्थिति रजिस्टर */
+    var Aatt = global.Attendance;
+    var storeAtt = { classSessions: A.data.classSessions, attendance: A.data.attendance, profiles: A.data.profiles, teachers: A.data.teachers };
+    var mySessions = (A.data.classSessions || []).filter(function (s) { return s.teacherId === t.id; })
+      .sort(function (x, y) { return x.date < y.date ? 1 : -1; });
+    var sessionRows = mySessions.map(function (s) {
+      var recs = (A.data.attendance || []).filter(function (r) { return r.sessionId === s.sessionId; });
+      var elig = Aatt.eligibleChildren(storeAtt, s).length;
+      var mod = C.moduleById(s.moduleId);
+      return '<tr>' +
+        '<td><strong>' + esc(s.sessionId) + '</strong></td>' +
+        '<td>' + esc(s.date) + '</td>' +
+        '<td>' + esc(mod ? mod.title : (s.moduleId || '—')) + '</td>' +
+        '<td>' + esc(s.topic || '—') + '</td>' +
+        '<td>' + esc(s.className || '—') + '</td>' +
+        '<td><span class="chip ' + (s.status === 'CONDUCTED' ? 'on' : (s.status === 'CANCELLED' ? 'off' : 'id-pending')) + '">' + esc(s.status) + '</span></td>' +
+        '<td>' + recs.length + '/' + elig + '</td>' +
+        '<td class="row-actions tight">' +
+          '<button class="btn btn-primary small-btn" data-register="' + esc(s.sessionId) + '">रजिस्टर</button>' +
+          (s.status === 'SCHEDULED' ? '<button class="btn btn-green small-btn" data-conduct="' + esc(s.sessionId) + '">आयोजित</button>' : '') +
+          (s.status === 'SCHEDULED' ? '<button class="btn btn-ghost small-btn" data-cancel="' + esc(s.sessionId) + '">रद्द</button>' : '') +
+        '</td>' +
+      '</tr>';
+    }).join('');
+
+    var tSummary = Aatt.teacherSummary({ classSessions: A.data.classSessions, attendance: A.data.attendance }, t.id, {});
+
+    var followRows = (A.data.profiles || []).filter(function (p) { return !p.teacherId || p.teacherId === t.id; }).map(function (p) {
+      var fu = Aatt.followUpFor(p, storeAtt, {});
+      return fu.required ? '<li><span class="tick">' + IC('warning') + '</span><div><strong>' + esc(p.name) + '</strong> — ' +
+        fu.count + ' बार अनुपस्थित (' + esc(fu.dates.join(', ')) + ')' +
+        ' <button class="btn btn-outline small-btn" data-followup="' + esc(p.id) + '">सहायक नोट दर्ज</button></div></li>' : '';
+    }).join('');
+
     view().innerHTML =
       '<div class="admin-head">' +
         '<div class="admin-title"><div class="admin-badge">' + IC('people') + '</div>' +
@@ -441,13 +477,30 @@
       '<div class="stat-grid">' +
         '<div class="stat-card"><div class="stat-icon">' + IC('people') + '</div>' +
           '<div class="stat-num">' + mine.length + '</div><div class="stat-label">मेरे बच्चे (Assigned)</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('hand') + '</div>' +
+          '<div class="stat-num">' + tSummary.scheduled + '</div><div class="stat-label">सत्र निर्धारित</div></div>' +
         '<div class="stat-card"><div class="stat-icon">' + IC('check') + '</div>' +
-          '<div class="stat-num">' + mine.filter(function (p) { return p.progress && Object.keys(p.progress).length; }).length + '</div>' +
-          '<div class="stat-label">जिन्होंने शुरू किया</div></div>' +
+          '<div class="stat-num">' + tSummary.conducted + '</div><div class="stat-label">सत्र आयोजित</div></div>' +
         '<div class="stat-card"><div class="stat-icon">' + IC('clock') + '</div>' +
-          '<div class="stat-num">' + (A.data.sessions || []).filter(function (s) { return s.teacherId === t.id; }).length + '</div>' +
-          '<div class="stat-label">दर्ज सीखने के सत्र</div></div>' +
+          '<div class="stat-num">' + tSummary.registersPending + '</div><div class="stat-label">रजिस्टर बाकी</div></div>' +
+        '<div class="stat-card"><div class="stat-icon">' + IC('medal') + '</div>' +
+          '<div class="stat-num">' + tSummary.present + '/' + tSummary.absent + '/' + tSummary.excused + '</div>' +
+          '<div class="stat-label">उपस्थित/अनुपस्थित/स्वीकृत</div></div>' +
       '</div>' +
+
+      '<h3 class="section-title">सत्र (Sessions) — सप्ताह में एक से अधिक सत्र</h3>' +
+      '<div class="card">' +
+        '<button class="btn btn-primary" id="sessNew">' + IC('hand') + ' नया सत्र बनाएँ</button>' +
+        '<div class="table-card" style="margin-top:12px">' +
+          (sessionRows
+            ? '<table class="records"><thead><tr><th>सत्र ID</th><th>तिथि</th><th>मॉड्यूल</th><th>विषय</th><th>समूह</th><th>स्थिति</th><th>उपस्थिति</th><th>कार्य</th></tr></thead><tbody>' + sessionRows + '</tbody></table>'
+            : '<p class="muted">अभी कोई सत्र नहीं। "नया सत्र बनाएँ" दबाएँ।</p>') +
+        '</div>' +
+      '</div>' +
+
+      (followRows ? '<h3 class="section-title">FOLLOW-UP REQUIRED · विशेष ध्यान आवश्यक (सहायक स्मरण)</h3>' +
+        '<div class="card"><ul class="point-list">' + followRows + '</ul>' +
+        '<p class="small muted">यह केवल सहायक स्मरण है — कोई दंड/प्रतिबंध नहीं।</p></div>' : '') +
 
       '<h3 class="section-title">मेरे बच्चे और प्रगति</h3>' +
       '<div class="card table-card">' +
@@ -528,6 +581,110 @@
       };
     });
 
+    /* ===== Phase 3: सत्र + उपस्थिति ===== */
+    el('sessNew').onclick = function () {
+      var centre = t.centreId || (A.data.settings && A.data.settings.labName) || '';
+      A.openModal(
+        '<h3>नया सत्र बनाएँ (Session)</h3>' +
+        '<label class="field-label">सत्र तिथि <span class="req">*</span></label>' +
+        '<input class="field" type="date" id="ssDate" value="' + global.Attendance.ymd(new Date()) + '">' +
+        '<label class="field-label">शुरू / समाप्त समय (वैकल्पिक)</label>' +
+        '<div class="toolbar"><input class="field" id="ssStart" type="time" style="max-width:150px"><input class="field" id="ssEnd" type="time" style="max-width:150px"></div>' +
+        '<label class="field-label">मॉड्यूल</label>' +
+        '<select class="field" id="ssModule">' + C.modules.map(function (m) {
+          return '<option value="' + m.id + '">' + esc(m.title) + '</option>';
+        }).join('') + '</select>' +
+        '<label class="field-label">विषय / कार्य</label>' +
+        '<input class="field" id="ssTopic" placeholder="जैसे: माउस अभ्यास">' +
+        '<label class="field-label">कक्षा / शिक्षार्थी समूह</label>' +
+        '<select class="field" id="ssClass"><option value="">सभी</option>' +
+          A.classList().map(function (c) { return '<option value="' + c + '">' + A.classLabel(c) + '</option>'; }).join('') +
+        '</select>' +
+        '<div class="modal-actions">' +
+          '<button class="btn btn-ghost" id="ssCancel">रद्द करें</button>' +
+          '<button class="btn btn-primary" id="ssSave">सत्र बनाएँ</button>' +
+        '</div>');
+      el('ssCancel').onclick = A.closeModal;
+      el('ssSave').onclick = function () {
+        var r = global.Attendance.createSession(A.data, {
+          centreId: centre,
+          date: el('ssDate').value,
+          startTime: el('ssStart').value,
+          endTime: el('ssEnd').value,
+          teacherId: t.id,
+          className: el('ssClass').value,
+          moduleId: el('ssModule').value,
+          topic: el('ssTopic').value.trim(),
+          status: 'SCHEDULED',
+          createdBy: t.name
+        });
+        if (!r.ok) return A.toast(r.reason, 'err');
+        global.Skills.pushAudit(A.data, {
+          action: 'session_created', moduleId: el('ssModule').value,
+          actorId: t.id, actorRole: 'Teacher', newStatus: 'SCHEDULED',
+          reason: 'सत्र ' + r.session.sessionId + ' बनाया'
+        });
+        A.saveClassSessions().then(function () { return A.saveAuditLog(); }).then(function () {
+          A.closeModal();
+          A.toast('सत्र बना: ' + r.session.sessionId);
+          renderTeacherPanel();
+        });
+      };
+    };
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-conduct]'), function (n) {
+      n.onclick = function () {
+        global.Attendance.updateSession(A.data, n.getAttribute('data-conduct'), { status: 'CONDUCTED' }, t.id);
+        global.Skills.pushAudit(A.data, { action: 'session_status_change', actorId: t.id, actorRole: 'Teacher', newStatus: 'CONDUCTED', reason: n.getAttribute('data-conduct') });
+        A.saveClassSessions().then(function () { return A.saveAuditLog(); }).then(renderTeacherPanel);
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-cancel]'), function (n) {
+      n.onclick = function () {
+        global.Attendance.updateSession(A.data, n.getAttribute('data-cancel'), { status: 'CANCELLED' }, t.id);
+        global.Skills.pushAudit(A.data, { action: 'session_status_change', actorId: t.id, actorRole: 'Teacher', newStatus: 'CANCELLED', reason: n.getAttribute('data-cancel') });
+        A.saveClassSessions().then(function () { return A.saveAuditLog(); }).then(renderTeacherPanel);
+      };
+    });
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-register]'), function (n) {
+      n.onclick = function () {
+        var session = null;
+        (A.data.classSessions || []).forEach(function (s) { if (s.sessionId === n.getAttribute('data-register')) session = s; });
+        if (!session) return;
+        if (session.status !== 'CONDUCTED') {
+          return A.toast('पहले सत्र को "आयोजित" चिह्नित करें, फिर उपस्थिति भरें।', 'err');
+        }
+        attendanceRegisterModal(session, t, function () { renderTeacherPanel(); });
+      };
+    });
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-followup]'), function (n) {
+      n.onclick = function () {
+        var child = A.getProfile(n.getAttribute('data-followup'));
+        A.openModal(
+          '<h3>सहायक अनुवर्ती नोट (Follow-up)</h3>' +
+          '<p class="muted">बच्चा: <strong>' + esc(child.name) + '</strong> — सहायक टिप्पणी दर्ज करें। ' +
+          'यहाँ संवेदनशील व्यक्तिगत जानकारी न लिखें।</p>' +
+          '<input class="field" id="fuNote" placeholder="जैसे: परिवार से बात की गई, अगले सत्र में विशेष सहायता">' +
+          '<div class="modal-actions"><button class="btn btn-ghost" id="fuCancel">रद्द</button>' +
+          '<button class="btn btn-primary" id="fuSave">दर्ज करें</button></div>');
+        el('fuCancel').onclick = A.closeModal;
+        el('fuSave').onclick = function () {
+          A.data.followups = A.data.followups || [];
+          A.data.followups.push({
+            id: 'FUP-' + Date.now().toString(36), studentId: child.studentId, childId: child.id,
+            note: el('fuNote').value.trim(), by: t.name, byRole: 'Teacher', at: Date.now(), resolved: false
+          });
+          A.saveFollowups().then(function () {
+            A.closeModal();
+            A.toast('सहायक नोट दर्ज हो गया।');
+            renderTeacherPanel();
+          });
+        };
+      };
+    });
+
     /* शिक्षक: भौतिक दस्तावेज़ जाँच की पुष्टि भेजें (अंतिम स्वीकृति शिक्षक नहीं दे सकते) */
     Array.prototype.forEach.call(document.querySelectorAll('[data-verify]'), function (n) {
       n.onclick = function () {
@@ -558,6 +715,98 @@
         };
       };
     });
+  }
+
+  /* उपस्थिति रजिस्टर — सत्र के लिए हर पात्र बच्चे की स्थिति */
+  function attendanceRegisterModal(session, teacher, refresh) {
+    var A = global.App;
+    var Att = global.Attendance;
+    var store = { classSessions: A.data.classSessions, attendance: A.data.attendance, profiles: A.data.profiles };
+    var children = Att.eligibleChildren(store, session);
+
+    function rowsHtml() {
+      return children.map(function (c) {
+        var rec = Att.findAttendance(A.data, session.sessionId, c.studentId || c.id);
+        var st = rec ? rec.status : null;
+        return '<div class="sign-row">' +
+          '<div class="grow"><strong>' + esc(c.name) + '</strong> <span class="small muted">' + esc(c.studentId || '') + '</span></div>' +
+          (st
+            ? '<span class="chip ' + (st === 'PRESENT' ? 'on' : (st === 'EXCUSED' ? 'id-pending' : 'off')) + '">' + esc(Att.ATT_HI[st]) + '</span>'
+            : '<span class="chip id-pending">दर्ज नहीं</span>') +
+          '<button class="btn btn-green small-btn" data-mark="' + esc(c.studentId || c.id) + '" data-st="PRESENT">उपस्थित</button>' +
+          '<button class="btn btn-danger small-btn" data-mark="' + esc(c.studentId || c.id) + '" data-st="ABSENT">अनुपस्थित</button>' +
+          '<button class="btn btn-outline small-btn" data-mark="' + esc(c.studentId || c.id) + '" data-st="EXCUSED">स्वीकृत</button>' +
+          (rec ? '<button class="btn btn-ghost small-btn" data-correct="' + esc(rec.attendanceId) + '">सुधारें</button>' : '') +
+        '</div>';
+      }).join('');
+    }
+
+    A.openModal(
+      '<h3>उपस्थिति रजिस्टर — ' + esc(session.sessionId) + '</h3>' +
+      '<p class="muted small">' + esc(session.date) + ' · ' + esc((C.moduleById(session.moduleId) || {}).title || '') + ' · ' + esc(session.topic || '') + '</p>' +
+      '<div id="regRows">' + rowsHtml() + '</div>' +
+      '<p class="note small">नियम: हर बच्चे की उपस्थिति अलग दर्ज होती है; रद्द सत्र में उपस्थिति नहीं; ' +
+        'सुधार पर मूल प्रविष्टि और इतिहास सुरक्षित रहता है।</p>' +
+      '<div class="modal-actions"><button class="btn btn-primary" id="regClose">बंद करें</button></div>');
+
+    el('regClose').onclick = function () { A.closeModal(); if (refresh) refresh(); };
+    bindMark();
+    function bindMark() {
+      Array.prototype.forEach.call(document.querySelectorAll('[data-mark]'), function (n) {
+        n.onclick = function () {
+          var r = Att.markAttendance(A.data, {
+            sessionId: session.sessionId,
+            studentId: n.getAttribute('data-mark'),
+            status: n.getAttribute('data-st'),
+            recordedBy: teacher.name
+          });
+          if (!r.ok) return A.toast(r.reason, 'err');
+          global.Skills.pushAudit(A.data, {
+            action: 'attendance_recorded', studentId: r.record.studentId,
+            moduleId: session.moduleId, actorId: teacher.id, actorRole: 'Teacher',
+            newStatus: r.record.status, reason: session.sessionId
+          });
+          A.saveAttendance().then(function () { return A.saveAuditLog(); }).then(function () {
+            A.toast('उपस्थिति दर्ज: ' + Att.ATT_HI[r.record.status]);
+            el('regRows').innerHTML = rowsHtml();
+            bindMark();
+          });
+        };
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('[data-correct]'), function (n) {
+        n.onclick = function () {
+          var attId = n.getAttribute('data-correct');
+          A.openModal(
+            '<h3>उपस्थिति सुधारें (Correction)</h3>' +
+            '<p class="muted">मूल प्रविष्टि सुरक्षित रहेगी; सुधार इतिहास में दर्ज होगा।</p>' +
+            '<select class="field" id="corrStatus">' + Att.ATTENDANCE_STATUSES.map(function (s) {
+              return '<option value="' + s + '">' + Att.ATT_HI[s] + '</option>';
+            }).join('') + '</select>' +
+            '<input class="field" id="corrReason" placeholder="सुधार का कारण (अनिवार्य)">' +
+            '<div class="modal-actions"><button class="btn btn-ghost" id="corrCancel">रद्द</button>' +
+            '<button class="btn btn-primary" id="corrSave">सुधार दर्ज करें</button></div>');
+          el('corrCancel').onclick = function () { A.closeModal(); };
+          el('corrSave').onclick = function () {
+            var reason = el('corrReason').value.trim();
+            if (reason.length < 3) return A.toast('सुधार का कारण अनिवार्य है।', 'err');
+            var r = Att.correctAttendance(A.data, attId, el('corrStatus').value, teacher.name, reason);
+            if (!r.ok) return A.toast(r.reason, 'err');
+            global.Skills.pushAudit(A.data, {
+              action: 'attendance_correction', studentId: r.record.studentId,
+              actorId: teacher.id, actorRole: 'Teacher',
+              prevStatus: r.record.corrections[r.record.corrections.length - 1].from,
+              newStatus: r.record.status, reason: reason
+            });
+            A.saveAttendance().then(function () { return A.saveAuditLog(); }).then(function () {
+              A.toast('सुधार दर्ज हो गया।');
+              A.closeModal();
+              el('regRows').innerHTML = rowsHtml();
+              bindMark();
+            });
+          };
+        };
+      });
+    }
   }
 
   function renderDashboard() {
@@ -1262,7 +1511,13 @@
     var valid = profiles.filter(function (p) { return p && typeof p.name === 'string'; });
     if (!valid.length) throw new Error('फ़ाइल में मान्य रिकॉर्ड नहीं मिले।');
     var labName = (payload && payload.settings && payload.settings.labName) || obj.labName || '';
-    return { profiles: valid, labName: labName, settings: (payload && payload.settings) || null };
+    return {
+      profiles: valid,
+      labName: labName,
+      settings: (payload && payload.settings) || null,
+      classSessions: (payload && Array.isArray(payload.classSessions)) ? payload.classSessions : [],
+      attendance: (payload && Array.isArray(payload.attendance)) ? payload.attendance : []
+    };
   }
 
   function masterGate(thenFn) {
@@ -1588,7 +1843,9 @@
           name: name,
           importedAt: Date.now(),
           sourceFile: p.fileName,
-          profiles: profiles
+          profiles: profiles,
+          classSessions: p.classSessions || [],
+          attendance: p.attendance || []
         };
         A.data.labs = (A.data.labs || []).filter(function (l) { return l.id !== rec.id; });
         A.data.labs.push(rec);
@@ -1951,6 +2208,7 @@
           '<br><span class="small muted">' + esc(sk.moduleId) + (sk.mandatory ? ' · अनिवार्य' : ' · वैकल्पिक') + '</span>' +
           '<br><span class="skill-status st-' + rec.status + '">' + hi + '</span>' +
           (rec.requiresVerification && rec.status !== 'VERIFIED' ? ' <span class="chip off tiny">सत्यापन बाकी</span>' : '') +
+          (rec.sessionRef ? ' <span class="chip id-pending tiny">' + esc(rec.sessionRef) + '</span>' : '') +
           '</div>' +
           '<div class="row-actions tight">' +
             (rec.status === 'NOT_STARTED' ? '<button class="btn btn-outline small-btn" data-sk="' + sk.id + '" data-to="INTRODUCED">परिचित</button>' : '') +
@@ -1968,11 +2226,21 @@
       '<p class="muted small">छात्र ID: ' + esc(child.studentId || '—') + ' · शिक्षक: ' + esc(teacher.name) + '</p>' +
       (assigned && !centreMismatch ? '' :
         '<p class="note">⚠️ ' + (centreMismatch ? 'यह बच्चा दूसरे केंद्र का है — सत्यापन अनुमत नहीं।' : 'यह बच्चा आपको असाइन नहीं है — सत्यापन अनुमत नहीं।') + '</p>') +
+      '<label class="field-label">सत्र (Session) — वैकल्पिक लिंक <span class="small muted">(सीखने का रिकॉर्ड किस सत्र में हुआ)</span></label>' +
+      '<select class="field" id="skSession">' +
+        '<option value=\"\">— कोई सत्र नहीं —</option>' +
+        (A.data.classSessions || []).filter(function (s) {
+          return s.status === 'CONDUCTED' && global.Attendance.childEligible(child, s);
+        }).sort(function (x, y) { return x.date < y.date ? 1 : -1; }).map(function (s) {
+          return '<option value=\"' + esc(s.sessionId) + '\">' + esc(s.sessionId + ' · ' + s.date + ' · ' + (s.topic || '')) + '</option>';
+        }).join('') +
+      '</select>' +
       '<label class="field-label">शिक्षक टिप्पणी / अवलोकन</label>' +
       '<input class="field" id="skObs" placeholder="जैसे: माउस अभ्यास स्वयं किया">' +
       '<div class="skill-list">' + rows() + '</div>' +
       '<p class="note small">नियम: VERIFIED केवल COMPLETED कौशल पर — और केवल बच्चे को असाइन किए शिक्षक द्वारा। ' +
-        'हर बदलाव इतिहास में दर्ज होता है (पुराना इतिहास मिटता नहीं)।</p>' +
+        'हर बदलाव इतिहास में दर्ज होता है (पुराना इतिहास मिटता नहीं)। ' +
+        'उपस्थिति से कौशल स्वतः अद्यतन नहीं होते — प्रगति हमेशा शिक्षक द्वारा दर्ज की जाती है।</p>' +
       '<div class="modal-actions">' +
         '<button class="btn btn-primary" id="skClose">बंद करें</button>' +
       '</div>');
@@ -1986,6 +2254,7 @@
         var skillId = n.getAttribute('data-sk');
         var to = n.getAttribute('data-to');
         var obs = el('skObs').value.trim();
+        var sessRef = el('skSession') ? el('skSession').value : '';
         var r = S.setSkillStatus(child, skillId, to, {
           role: 'Teacher',
           id: teacher.id,
@@ -1993,6 +2262,7 @@
           assigned: assigned,
           centreMismatch: centreMismatch,
           centreId: teacher.centreId || (A.data.settings && A.data.settings.labName) || '',
+          sessionRef: sessRef,
           observation: obs
         });
         if (!r.ok) {
@@ -2008,6 +2278,7 @@
           actorRole: 'Teacher',
           prevStatus: r.prev,
           newStatus: r.now,
+          sessionId: sessRef,
           observation: obs
         });
         A.saveProfiles().then(function () { return A.saveAuditLog(); }).then(function () {
@@ -2235,6 +2506,248 @@
       A.state.progressFilter = { className: el('pfClass').value, teacherId: el('pfTeacher').value };
       renderProgressOverview();
     };
+  }
+
+  /* ============ उपस्थिति और केंद्र रिपोर्टिंग (Sections 12–15) ============ */
+  function renderAttendanceReports() {
+    var A = global.App;
+    var Att = global.Attendance;
+    var f = A.state.attReportFilter || {};
+    var store = { classSessions: A.data.classSessions, attendance: A.data.attendance, profiles: A.data.profiles };
+
+    function filteredSessions() {
+      return (A.data.classSessions || []).filter(function (s) {
+        if (f.from && s.date < f.from) return false;
+        if (f.to && s.date > f.to) return false;
+        if (f.teacherId && s.teacherId !== f.teacherId) return false;
+        if (f.className && s.className !== f.className) return false;
+        if (f.moduleId && s.moduleId !== f.moduleId) return false;
+        return true;
+      });
+    }
+
+    /* सत्र तालिका */
+    var sessions = filteredSessions().sort(function (x, y) { return x.date < y.date ? 1 : -1; });
+    var sessionRows = sessions.map(function (s) {
+      var recs = (A.data.attendance || []).filter(function (r) { return r.sessionId === s.sessionId; });
+      var elig = Att.eligibleChildren(store, s).length;
+      var tName = '';
+      (A.data.teachers || []).forEach(function (t) { if (t.id === s.teacherId) tName = t.name; });
+      var mod = C.moduleById(s.moduleId);
+      var complete = recs.length >= elig && elig > 0;
+      return '<tr>' +
+        '<td><strong>' + esc(s.sessionId) + '</strong></td>' +
+        '<td>' + esc(s.date) + '</td>' +
+        '<td>' + esc(mod ? mod.title : s.moduleId || '—') + '</td>' +
+        '<td>' + esc(s.topic || '—') + '</td>' +
+        '<td>' + esc(tName || '—') + '</td>' +
+        '<td>' + esc(s.className || '—') + '</td>' +
+        '<td><span class="chip ' + (s.status === 'CONDUCTED' ? 'on' : (s.status === 'CANCELLED' ? 'off' : 'id-pending')) + '">' + esc(s.status) + '</span></td>' +
+        '<td>' + recs.length + '/' + elig + (complete ? ' ✓' : ' <span class="chip off tiny">अधूरा</span>') + '</td>' +
+        '<td class="row-actions tight"><button class="btn btn-outline small-btn" data-areg="' + esc(s.sessionId) + '">रजिस्टर</button></td>' +
+      '</tr>';
+    }).join('');
+
+    /* बच्चा-वार उपस्थिति */
+    var childRows = (A.data.profiles || []).filter(function (p) {
+      if (f.studentId && (p.studentId || p.id) !== f.studentId) return false;
+      return true;
+    }).map(function (p) {
+      var sum = Att.attendanceSummary(p, store, { from: f.from, to: f.to, moduleId: f.moduleId });
+      var fu = Att.followUpFor(p, store, { from: f.from, to: f.to });
+      return '<tr>' +
+        '<td><strong>' + esc(p.studentId || '—') + '</strong></td>' +
+        '<td>' + esc(p.name) + '</td>' +
+        '<td>' + esc(A.classLabel(p.className) || '—') + '</td>' +
+        '<td>' + sum.present + '</td><td>' + sum.absent + '</td><td>' + sum.excused + '</td>' +
+        '<td><strong>' + esc(Att.formatPercent(sum)) + '</strong></td>' +
+        '<td>' + (fu.required ? '<span class="chip off">FOLLOW-UP (' + fu.count + ')</span>' : '—') + '</td>' +
+      '</tr>';
+    }).join('');
+
+    /* शिक्षक-वार सारांश */
+    var teacherRows = (A.data.teachers || []).map(function (t) {
+      var ts = Att.teacherSummary({ classSessions: A.data.classSessions, attendance: A.data.attendance }, t.id, { from: f.from, to: f.to });
+      var verified = 0, recorded = 0;
+      (A.data.profiles || []).forEach(function (p) {
+        Object.keys(p.skills || {}).forEach(function (k) {
+          var r = p.skills[k];
+          (r.history || []).forEach(function (h) {
+            if (h.actorId === t.id) {
+              recorded++;
+              if (h.to === 'VERIFIED') verified++;
+            }
+          });
+        });
+      });
+      return '<tr><td><strong>' + esc(t.name) + '</strong></td><td>' + ts.scheduled + '</td><td>' + ts.conducted + '</td>' +
+        '<td>' + ts.cancelled + '</td><td>' + ts.registersDone + '</td><td>' + ts.registersPending + '</td>' +
+        '<td>' + ts.present + '/' + ts.absent + '/' + ts.excused + '</td><td>' + recorded + '</td><td>' + verified + '</td></tr>';
+    }).join('');
+
+    /* साप्ताहिक / मासिक रिपोर्ट */
+    var period = f.period || 'week';
+    var range = period === 'week'
+      ? (f.weekDate ? Att.weekRange(f.weekDate) : Att.weekRange(Att.ymd(new Date())))
+      : Att.monthRange(f.month || Att.ymd(new Date()).slice(0, 7));
+    var rep = Att.periodReport(store, { from: range.from, to: range.to, teacherId: f.teacherId, className: f.className, moduleId: f.moduleId });
+
+    var incomplete = sessions.filter(function (s) {
+      if (s.status !== 'CONDUCTED') return false;
+      var recs = (A.data.attendance || []).filter(function (r) { return r.sessionId === s.sessionId; });
+      return recs.length < Att.eligibleChildren(store, s).length;
+    }).map(function (s) {
+      return '<li><span class="tick">' + IC('warning') + '</span>' + esc(s.sessionId) + ' — ' + esc(s.date) + '</li>';
+    }).join('');
+
+    var corrections = [];
+    (A.data.attendance || []).forEach(function (a) {
+      (a.corrections || []).forEach(function (c) {
+        corrections.push('<li><span class="tick">' + IC('edit') + '</span><div>' + esc(a.attendanceId) + ' (' + esc(a.studentId) + ') — ' +
+          esc(c.from) + ' → ' + esc(c.to) + ' · ' + esc(c.by) + ' · ' + esc(A.formatDate(c.at)) +
+          (c.reason ? ' · ' + esc(c.reason) : '') + '</div></li>');
+      });
+    });
+
+    var followAll = (A.data.profiles || []).map(function (p) {
+      var fu = Att.followUpFor(p, store, { from: f.from, to: f.to });
+      return fu.required ? '<li><span class="tick">' + IC('warning') + '</span><strong>' + esc(p.name) + '</strong> (' + esc(p.studentId) + ') — ' + fu.count + ' बार अनुपस्थित</li>' : '';
+    }).join('');
+
+    /* मास्टर: क्रॉस-सेंटर */
+    var crossCentre = '';
+    if (A.state.masterLoggedIn && (A.data.labs || []).length) {
+      crossCentre = '<h3 class="section-title">अन्य केंद्रों की उपस्थिति (Cross-centre)</h3>' +
+        '<div class="card table-card"><table class="records"><thead><tr><th>केंद्र</th><th>बच्चे</th><th>सत्र</th><th>उपस्थिति रिकॉर्ड</th></tr></thead><tbody>' +
+        (A.data.labs || []).map(function (lab) {
+          return '<tr><td><strong>' + esc(lab.name) + '</strong></td><td>' + (lab.profiles || []).length + '</td>' +
+            '<td>' + ((lab.classSessions || []).length) + '</td><td>' + ((lab.attendance || []).length) + '</td></tr>';
+        }).join('') + '</tbody></table>' +
+        '<p class="small muted">विस्तृत केंद्र डेटा उसी केंद्र से बैकअप अपलोड करके देखें।</p></div>';
+    }
+
+    adminShell('उपस्थिति और केंद्र रिपोर्टिंग (Attendance & Reports)',
+      '<div class="card">' +
+        '<h3>' + IC('hand') + ' फ़िल्टर</h3>' +
+        '<div class="toolbar">' +
+          '<input class="field" type="date" id="arFrom" value="' + esc(f.from || '') + '" style="max-width:160px">' +
+          '<input class="field" type="date" id="arTo" value="' + esc(f.to || '') + '" style="max-width:160px">' +
+          '<select class="field" id="arTeacher" style="max-width:190px"><option value="">सभी शिक्षक</option>' +
+            (A.data.teachers || []).map(function (t) { return '<option value="' + esc(t.id) + '"' + (f.teacherId === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') +
+          '</select>' +
+          '<select class="field" id="arClass" style="max-width:150px"><option value="">सभी कक्षाएँ</option>' +
+            A.classList().map(function (c) { return '<option value="' + c + '"' + (f.className === c ? ' selected' : '') + '>' + A.classLabel(c) + '</option>'; }).join('') +
+          '</select>' +
+          '<select class="field" id="arModule" style="max-width:190px"><option value="">सभी मॉड्यूल</option>' +
+            C.modules.map(function (m) { return '<option value="' + m.id + '"' + (f.moduleId === m.id ? ' selected' : '') + '>' + esc(m.title) + '</option>'; }).join('') +
+          '</select>' +
+          '<select class="field" id="arChild" style="max-width:170px"><option value="">सभी बच्चे</option>' +
+            (A.data.profiles || []).map(function (p) { return '<option value="' + esc(p.studentId || p.id) + '"' + (f.studentId === (p.studentId || p.id) ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+          '</select>' +
+          '<button class="btn btn-primary" id="arApply">लागू करें</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<h3 class="section-title">सत्र (Sessions) और उपस्थिति रजिस्टर</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr><th>सत्र ID</th><th>तिथि</th><th>मॉड्यूल</th><th>विषय</th><th>शिक्षक</th><th>समूह</th><th>स्थिति</th><th>उपस्थिति</th><th>कार्य</th></tr></thead><tbody>' +
+      (sessionRows || '<tr><td colspan="9">कोई सत्र नहीं</td></tr>') + '</tbody></table></div>' +
+
+      '<h3 class="section-title">अधूरे उपस्थिति रजिस्टर (Incomplete)</h3>' +
+      '<div class="card">' + (incomplete ? '<ul class="point-list">' + incomplete + '</ul>' : '<p class="muted">सभी रजिस्टर पूरे हैं।</p>') + '</div>' +
+
+      '<h3 class="section-title">उपस्थिति सुधार इतिहास (Corrections)</h3>' +
+      '<div class="card">' + (corrections.length ? '<ul class="point-list compact">' + corrections.join('') + '</ul>' : '<p class="muted">कोई सुधार दर्ज नहीं।</p>') + '</div>' +
+
+      '<h3 class="section-title">बच्चा-वार उपस्थिति (Child-wise)</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr><th>छात्र ID</th><th>नाम</th><th>कक्षा</th><th>उपस्थित</th><th>अनुपस्थित</th><th>स्वीकृत</th><th>प्रतिशत</th><th>अनुवर्ती</th></tr></thead><tbody>' +
+      (childRows || '<tr><td colspan="8">कोई रिकॉर्ड नहीं</td></tr>') + '</tbody></table></div>' +
+
+      '<h3 class="section-title">शिक्षक-वार सत्र सारांश (Teacher-wise)</h3>' +
+      '<div class="card table-card"><table class="records"><thead><tr><th>शिक्षक</th><th>निर्धारित</th><th>आयोजित</th><th>रद्द</th><th>रजिस्टर पूरे</th><th>रजिस्टर बाकी</th><th>उप/अनु/स्वी</th><th>सीखने रिकॉर्ड</th><th>सत्यापित</th></tr></thead><tbody>' +
+      (teacherRows || '<tr><td colspan="9">कोई शिक्षक नहीं</td></tr>') + '</tbody></table>' +
+      '<p class="small muted">यह सारांश रैंकिंग हेतु नहीं — केवल उत्तरदायित्व देखने के लिए।</p></div>' +
+
+      '<h3 class="section-title">' + (period === 'week' ? 'साप्ताहिक रिपोर्ट (सोम–रवि)' : 'मासिक रिपोर्ट') + '</h3>' +
+      '<div class="card">' +
+        '<div class="toolbar">' +
+          '<select class="field" id="arPeriod" style="max-width:170px"><option value="week"' + (period === 'week' ? ' selected' : '') + '>साप्ताहिक</option><option value="month"' + (period === 'month' ? ' selected' : '') + '>मासिक</option></select>' +
+          (period === 'week'
+            ? '<input class="field" type="date" id="arWeekDate" value="' + esc(f.weekDate || Att.ymd(new Date())) + '" style="max-width:170px">'
+            : '<input class="field" type="month" id="arMonth" value="' + esc(f.month || Att.ymd(new Date()).slice(0, 7)) + '" style="max-width:190px">') +
+          '<button class="btn btn-primary" id="arPeriodApply">रिपोर्ट देखें</button>' +
+          '<button class="btn btn-green" id="arCsv">' + IC('download') + ' CSV</button>' +
+          '<button class="btn btn-outline" id="arPrint">' + IC('save') + ' प्रिंट / PDF</button>' +
+        '</div>' +
+        '<p class="muted">अवधि: <strong>' + esc(rep.from) + ' से ' + esc(rep.to) + '</strong></p>' +
+        '<div class="stat-grid">' +
+          '<div class="stat-card"><div class="stat-num">' + rep.scheduled + '</div><div class="stat-label">सत्र निर्धारित</div></div>' +
+          '<div class="stat-card"><div class="stat-num">' + rep.conducted + '</div><div class="stat-label">सत्र आयोजित</div></div>' +
+          '<div class="stat-card"><div class="stat-num">' + rep.cancelled + '</div><div class="stat-label">सत्र रद्द</div></div>' +
+          '<div class="stat-card"><div class="stat-num">' + rep.present + '/' + rep.absent + '/' + rep.excused + '</div><div class="stat-label">उपस्थित/अनुपस्थित/स्वीकृत</div></div>' +
+          '<div class="stat-card"><div class="stat-num">' + (rep.percentage === null ? 'N/A' : rep.percentage + '%') + '</div><div class="stat-label">उपस्थिति (' + rep.numerator + '/' + rep.denominator + ')</div></div>' +
+        '</div>' +
+        '<p class="small muted">हर आँकड़ा सत्र और उपस्थिति रिकॉर्ड से गणना — कोई अनुमान/मैन्युअल योग नहीं।</p>' +
+      '</div>' +
+
+      '<h3 class="section-title">FOLLOW-UP REQUIRED (सहायक स्मरण)</h3>' +
+      '<div class="card">' + (followAll ? '<ul class="point-list">' + followAll + '</ul>' : '<p class="muted">कोई बच्चा अनुवर्ती सूची में नहीं।</p>') + '</div>' +
+
+      crossCentre);
+
+    el('arApply').onclick = function () {
+      A.state.attReportFilter = {
+        from: el('arFrom').value, to: el('arTo').value,
+        teacherId: el('arTeacher').value, className: el('arClass').value,
+        moduleId: el('arModule').value, studentId: el('arChild').value,
+        period: f.period, weekDate: f.weekDate, month: f.month
+      };
+      renderAttendanceReports();
+    };
+    el('arPeriodApply').onclick = function () {
+      A.state.attReportFilter = A.state.attReportFilter || {};
+      A.state.attReportFilter.period = el('arPeriod').value;
+      if (el('arWeekDate')) A.state.attReportFilter.weekDate = el('arWeekDate').value;
+      if (el('arMonth')) A.state.attReportFilter.month = el('arMonth').value;
+      renderAttendanceReports();
+    };
+    el('arCsv').onclick = function () { exportAttendanceCsv(filteredSessions(), range); };
+    el('arPrint').onclick = function () { window.print(); };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-areg]'), function (n) {
+      n.onclick = function () {
+        var session = null;
+        (A.data.classSessions || []).forEach(function (s) { if (s.sessionId === n.getAttribute('data-areg')) session = s; });
+        if (session) {
+          attendanceRegisterModal(session, { name: A.state.adminName || 'व्यवस्थापक', id: A.state.adminId || 'primary' }, renderAttendanceReports);
+        }
+      };
+    });
+  }
+
+  function exportAttendanceCsv(sessions, range) {
+    var A = global.App;
+    var Att = global.Attendance;
+    var store = { classSessions: A.data.classSessions, attendance: A.data.attendance, profiles: A.data.profiles };
+    var rows = [];
+    rows.push(['केंद्र', 'सत्र ID', 'तिथि', 'मॉड्यूल', 'विषय', 'शिक्षक', 'स्थिति', 'छात्र ID', 'नाम', 'उपस्थिति', 'दर्ज किया', 'सुधार इतिहास'].map(csvCell).join(','));
+    sessions.forEach(function (s) {
+      var tName = '';
+      (A.data.teachers || []).forEach(function (t) { if (t.id === s.teacherId) tName = t.name; });
+      var mod = C.moduleById(s.moduleId);
+      var recs = (A.data.attendance || []).filter(function (r) { return r.sessionId === s.sessionId; });
+      if (!recs.length) {
+        rows.push([(A.data.settings || {}).labName || '', s.sessionId, s.date, mod ? mod.title : s.moduleId, s.topic || '', tName, s.status, '', '', 'दर्ज नहीं', '', ''].map(csvCell).join(','));
+      }
+      recs.forEach(function (r) {
+        var child = null;
+        (A.data.profiles || []).forEach(function (p) { if ((p.studentId || p.id) === r.studentId || p.id === r.childId) child = p; });
+        var corr = (r.corrections || []).map(function (c) { return c.from + '->' + c.to + ' (' + c.reason + ')'; }).join('; ');
+        rows.push([(A.data.settings || {}).labName || '', s.sessionId, s.date, mod ? mod.title : s.moduleId, s.topic || '', tName, s.status,
+          r.studentId, child ? child.name : '', Att.ATT_HI[r.status] || r.status, A.formatDate(r.recordedAt), corr].map(csvCell).join(','));
+      });
+    });
+    var csv = '\ufeff' + rows.join('\r\n');
+    A.download('attendance-report-' + (range ? range.from + '_' + range.to : Date.now()) + '.csv', csv, 'text/csv;charset=utf-8');
+    A.toast('उपस्थिति रिपोर्ट (CSV) डाउनलोड हो गई।');
   }
 
   function renderChildren() {
