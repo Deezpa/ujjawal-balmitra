@@ -139,18 +139,23 @@
       return { ok: false, reason: 'यह संक्रमण अनुमत नहीं है (' + prev + ' → ' + newStatus + ')' };
     }
 
-    /* VERIFIED के नियम: केवल COMPLETED कौशल; केवल निर्दिष्ट शिक्षक */
+    /* VERIFIED के नियम: केवल COMPLETED कौशल; केवल निर्दिष्ट शिक्षक
+       v1.13 सुधार: नीति (Phase 1/UI नोट) — VERIFIED केवल बच्चे को असाइन किए
+       शिक्षक द्वारा। अन्य भूमिका (जैसे Master Administrator) से VERIFIED दर्ज
+       करने पर इंजन उसे "अनधिकृत" बताकर पात्रता रोक देता था — यह असंगत स्थिति
+       अब रोकी जाती है। यह स्वीकृत नीति का अनुपालन है, नया नियम नहीं। */
     if (newStatus === 'VERIFIED') {
       if (prev !== 'COMPLETED') {
         return { ok: false, reason: 'केवल पूर्ण (COMPLETED) कौशल ही सत्यापित हो सकते हैं' };
       }
-      if (actor.role === 'Teacher') {
-        if (!actor.assigned) {
-          return { ok: false, reason: 'केवल बच्चे को असाइन किया गया शिक्षक सत्यापित कर सकता है' };
-        }
-        if (actor.centreMismatch) {
-          return { ok: false, reason: 'शिक्षक और बच्चा अलग-अलग केंद्र के हैं' };
-        }
+      if (actor.role !== 'Teacher') {
+        return { ok: false, reason: 'कौशल सत्यापन केवल बच्चे को असाइन किए शिक्षक द्वारा ही हो सकता है (नीति अनुसार)' };
+      }
+      if (!actor.assigned) {
+        return { ok: false, reason: 'केवल बच्चे को असाइन किया गया शिक्षक सत्यापित कर सकता है' };
+      }
+      if (actor.centreMismatch) {
+        return { ok: false, reason: 'शिक्षक और बच्चा अलग-अलग केंद्र के हैं' };
       }
       rec.verifiedByTeacherId = actor.id || '';
       rec.verifiedByTeacherName = actor.name || '';

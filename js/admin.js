@@ -244,6 +244,11 @@
   function render(name, arg) {
     if (name === 'logout') {
       global.App.state.adminLoggedIn = false;
+      /* v1.13 सुधार: शिक्षक सत्र भी साफ़ करें — अन्यथा शिक्षक लॉगिन के बाद
+         व्यवस्थापक/मास्टर को प्रमाणपत्र दृश्य "Access Denied" दिखाता था
+         और भूमिका-लेबल गलत दर्ज हो सकते थे */
+      global.App.state.teacherId = null;
+      global.App.state.teacherName = null;
       global.App.toast('आप लॉगआउट हो गए।');
       global.App.go('#/admin/login');
       return;
@@ -331,6 +336,9 @@
             global.App.state.adminLoggedIn = true;
             global.App.state.adminName = r.name;
             global.App.state.adminId = r.account;
+            /* v1.13 सुधार: व्यवस्थापक लॉगिन पर शिक्षक सत्र साफ़ — भूमिका-मिश्रण नहीं */
+            global.App.state.teacherId = null;
+            global.App.state.teacherName = null;
             global.App.toast('स्वागत है, ' + r.name + '!');
             global.App.go('#/admin/dashboard');
           } else {
@@ -403,7 +411,7 @@
         '<td>' + Object.keys(p.milestones || {}).length + '</td>' +
         '<td>' + sessions.length + '</td>' +
         '<td>' + identityChip(p) + '</td>' +
-        '<td class="row-actions tight">' +
+        '<td class="row-actions tight action-col">' +
           '<button class="btn btn-outline small-btn" data-session="' + esc(p.id) + '">सत्र दर्ज</button>' +
           '<button class="btn btn-green small-btn" data-progress="' + esc(p.id) + '">प्रगति</button>' +
           '<button class="btn btn-primary small-btn" data-skills="' + esc(p.id) + '">कौशल</button>' +
@@ -447,7 +455,7 @@
         '<td>' + esc(s.className || '—') + '</td>' +
         '<td><span class="chip ' + (s.status === 'CONDUCTED' ? 'on' : (s.status === 'CANCELLED' ? 'off' : 'id-pending')) + '">' + esc(s.status) + '</span></td>' +
         '<td>' + recs.length + '/' + elig + '</td>' +
-        '<td class="row-actions tight">' +
+        '<td class="row-actions tight action-col">' +
           '<button class="btn btn-primary small-btn" data-register="' + esc(s.sessionId) + '">रजिस्टर</button>' +
           (s.status === 'SCHEDULED' ? '<button class="btn btn-green small-btn" data-conduct="' + esc(s.sessionId) + '">आयोजित</button>' : '') +
           (s.status === 'SCHEDULED' ? '<button class="btn btn-ghost small-btn" data-cancel="' + esc(s.sessionId) + '">रद्द</button>' : '') +
@@ -493,7 +501,7 @@
         '<button class="btn btn-primary" id="sessNew">' + IC('hand') + ' नया सत्र बनाएँ</button>' +
         '<div class="table-card" style="margin-top:12px">' +
           (sessionRows
-            ? '<table class="records"><thead><tr><th>सत्र ID</th><th>तिथि</th><th>मॉड्यूल</th><th>विषय</th><th>समूह</th><th>स्थिति</th><th>उपस्थिति</th><th>कार्य</th></tr></thead><tbody>' + sessionRows + '</tbody></table>'
+            ? '<table class="records"><thead><tr><th>सत्र ID</th><th>तिथि</th><th>मॉड्यूल</th><th>विषय</th><th>समूह</th><th>स्थिति</th><th>उपस्थिति</th><th class="action-col">कार्य</th></tr></thead><tbody>' + sessionRows + '</tbody></table>'
             : '<p class="muted">अभी कोई सत्र नहीं। "नया सत्र बनाएँ" दबाएँ।</p>') +
         '</div>' +
       '</div>' +
@@ -505,7 +513,7 @@
       '<h3 class="section-title">मेरे बच्चे और प्रगति</h3>' +
       '<div class="card table-card">' +
         (mine.length
-          ? '<table class="records"><thead><tr><th></th><th>नाम</th><th>उम्र</th><th>गतिविधियाँ</th><th>माइलस्टोन</th><th>सत्र</th><th>पहचान स्थिति</th><th>कार्य</th></tr></thead><tbody>' + childRows + '</tbody></table>'
+          ? '<table class="records"><thead><tr><th></th><th>नाम</th><th>उम्र</th><th>गतिविधियाँ</th><th>माइलस्टोन</th><th>सत्र</th><th>पहचान स्थिति</th><th class="action-col">कार्य</th></tr></thead><tbody>' + childRows + '</tbody></table>'
           : '<p class="muted">अभी आपको कोई बच्चा असाइन नहीं है। मास्टर व्यवस्थापक बच्चे असाइन करेंगी।</p>') +
       '</div>' +
 
@@ -968,7 +976,7 @@
         '<td>' + identityChip(r.p) + '</td>' +
         '<td><span class="small">' + esc(idn.verifiedByName || '—') + (idn.verifiedAt ? ' · ' + esc(A.formatDate(idn.verifiedAt)) : '') + '</span></td>' +
         '<td><span class="small">' + esc(idn.reviewedBy || '—') + (idn.reviewedAt ? ' · ' + esc(A.formatDate(idn.reviewedAt)) : '') + '</span></td>' +
-        '<td class="row-actions tight">' +
+        '<td class="row-actions tight action-col">' +
           '<button class="btn btn-outline small-btn" data-ovr="' + esc(r.ref) + '">बदलें/रद्द करें</button>' +
         '</td>' +
       '</tr>';
@@ -1009,6 +1017,8 @@
         s.masterHash = global.UjHash.hashPassword(a, salt);
         A.saveSettings().then(function () {
           A.state.masterLoggedIn = true;
+          A.state.teacherId = null;
+          A.state.teacherName = null;
           A.toast('मास्टर डैशबोर्ड तैयार है!');
           renderMaster();
         });
@@ -1030,6 +1040,8 @@
       var doLogin = function () {
         if (A.verifyMaster(el('msLogin').value)) {
           A.state.masterLoggedIn = true;
+          A.state.teacherId = null;
+          A.state.teacherName = null;
           A.toast('मास्टर डैशबोर्ड खुल गया।');
           renderMaster();
         } else {
@@ -1291,11 +1303,24 @@
           var p = A.getProfile(old.childId);
           var mod = C.moduleById(old.moduleId);
           if (!p || !mod) return A.toast('रिकॉर्ड अधूरा है।', 'err');
+          /* v1.13 सुधार: पहले पात्रता जाँचें — विफल होने पर पुराना जारी प्रमाणपत्र
+             "superseded" नहीं होता (मूल व्यवहार सुरक्षित) */
+          var preElig = A.checkEligibility(p, mod.id);
+          if (!preElig.eligible) {
+            return A.toast('पात्रता पूरी नहीं — पुनः-जारी असंभव। पुराना प्रमाणपत्र यथावत है।', 'err');
+          }
+          var oldStatusBefore = old.status;
           old.status = 'superseded';
           old.supersededAt = Date.now();
           old.supersededReason = reason;
           var rec = A.reissueCertificate(p, mod, reason);
-          if (!rec) return A.toast('पात्रता पूरी नहीं — पुनः-जारी असंभव।', 'err');
+          if (!rec) {
+            /* विफलता पर पुरानी स्थिति बहाल */
+            old.status = oldStatusBefore;
+            delete old.supersededAt;
+            delete old.supersededReason;
+            return A.toast('पात्रता पूरी नहीं — पुनः-जारी असंभव।', 'err');
+          }
           global.Skills.pushAudit(A.data, {
             action: 'certificate_reissue', studentId: old.studentId, moduleId: old.moduleId,
             certId: rec.certId, actorId: A.masterName(), actorRole: 'Master Administrator',
@@ -1546,6 +1571,8 @@
     var doLogin = function () {
       if (A.verifyMaster(el('lgLogin').value)) {
         A.state.masterLoggedIn = true;
+        A.state.teacherId = null;
+        A.state.teacherName = null;
         A.toast('स्वागत है, मास्टर व्यवस्थापक!');
         thenFn();
       } else {
@@ -1580,7 +1607,7 @@
           '<span class="small muted">' + s.pct + '%</span></td>' +
         '<td>' + s.milestones + '</td>' +
         '<td>' + esc(A.formatDate(lab.importedAt)) + '</td>' +
-        '<td class="row-actions tight">' +
+        '<td class="row-actions tight action-col">' +
           '<button class="btn btn-outline small-btn" data-lab="' + esc(lab.id) + '">रिपोर्ट</button>' +
           '<button class="btn btn-ghost small-btn" data-labcsv="' + esc(lab.id) + '">CSV</button>' +
           '<button class="btn btn-ghost small-btn" data-labdel="' + esc(lab.id) + '">हटाएँ</button>' +
@@ -1620,7 +1647,7 @@
       '<div class="card table-card">' +
         (labs.length
           ? '<table class="records"><thead><tr>' +
-            '<th>लैब</th><th>बच्चे</th><th>गतिविधियाँ</th><th>पूर्णता</th><th>माइलस्टोन</th><th>अंतिम आयात</th><th>कार्य</th>' +
+            '<th>लैब</th><th>बच्चे</th><th>गतिविधियाँ</th><th>पूर्णता</th><th>माइलस्टोन</th><th>अंतिम आयात</th><th class="action-col">कार्य</th>' +
             '</tr></thead><tbody>' + compareRows + '</tbody></table>'
           : '<div class="empty-state"><div class="empty-icon">' + IC('lab') + '</div>' +
             '<p class="muted">अभी कोई लैब डेटा अपलोड नहीं हुआ। ऊपर से लैब कंप्यूटर की बैकअप फ़ाइल चुनें।</p></div>') +
@@ -2037,7 +2064,7 @@
         '<td>' + esc(t.contact || '—') + '</td>' +
         '<td>' + assigned + ' बच्चे</td>' +
         '<td>' + (t.active ? '<span class="chip on">सक्रिय</span>' : '<span class="chip off">निष्क्रिय</span>') + '</td>' +
-        '<td class="row-actions tight">' +
+        '<td class="row-actions tight action-col">' +
           '<button class="btn btn-outline small-btn" data-tedit="' + esc(t.id) + '">बदलें</button>' +
           '<button class="btn btn-ghost small-btn" data-tdel="' + esc(t.id) + '">हटाएँ</button>' +
         '</td>' +
@@ -2055,7 +2082,7 @@
 
       '<div class="card table-card">' +
         (teachers.length
-          ? '<table class="records"><thead><tr><th></th><th>नाम / उपयोगकर्ता नाम</th><th>योग्यता</th><th>विषय</th><th>संपर्क</th><th>असाइन</th><th>स्थिति</th><th>कार्य</th></tr></thead><tbody>' + rows + '</tbody></table>'
+          ? '<table class="records"><thead><tr><th></th><th>नाम / उपयोगकर्ता नाम</th><th>योग्यता</th><th>विषय</th><th>संपर्क</th><th>असाइन</th><th>स्थिति</th><th class="action-col">कार्य</th></tr></thead><tbody>' + rows + '</tbody></table>'
           : '<div class="empty-state"><div class="empty-icon">' + IC('people') + '</div>' +
             '<p class="muted">अभी कोई शिक्षक प्रोफ़ाइल नहीं बनी। ऊपर से बनाएँ।</p></div>') +
       '</div>' +
@@ -2356,7 +2383,7 @@
     return '<h3 class="section-title">प्रमाणपत्र शासन दृश्य (Certification Governance View)</h3>' +
       '<div class="card table-card"><table class="records"><thead><tr>' +
       '<th>छात्र ID</th><th>बच्चा</th><th>केंद्र</th><th>मॉड्यूल</th><th>अनिवार्य</th><th>सत्यापित</th>' +
-      '<th>अपूर्ण कौशल</th><th>असत्यापित</th><th>पहचान</th><th>पात्रता स्थिति</th><th>कारण</th><th>प्रमाणपत्र</th><th>कार्य</th>' +
+      '<th>अपूर्ण कौशल</th><th>असत्यापित</th><th>पहचान</th><th>पात्रता स्थिति</th><th>कारण</th><th>प्रमाणपत्र</th><th class="action-col">कार्य</th>' +
       '</tr></thead><tbody>' + (rows.join('') || '<tr><td colspan="13">कोई रिकॉर्ड नहीं</td></tr>') + '</tbody></table>' +
       '<p class="small muted">यह दृश्य केवल समीक्षा के लिए है — पात्रता केंद्रीय इंजन तय करता है। ' +
       'स्थितियाँ: NOT_STARTED · IN_PROGRESS · PENDING_VERIFICATION · PENDING_IDENTITY_APPROVAL · ELIGIBLE · ISSUED · BLOCKED</p></div>';
@@ -2544,7 +2571,7 @@
         '<td>' + esc(s.className || '—') + '</td>' +
         '<td><span class="chip ' + (s.status === 'CONDUCTED' ? 'on' : (s.status === 'CANCELLED' ? 'off' : 'id-pending')) + '">' + esc(s.status) + '</span></td>' +
         '<td>' + recs.length + '/' + elig + (complete ? ' ✓' : ' <span class="chip off tiny">अधूरा</span>') + '</td>' +
-        '<td class="row-actions tight"><button class="btn btn-outline small-btn" data-areg="' + esc(s.sessionId) + '">रजिस्टर</button></td>' +
+        '<td class="row-actions tight action-col"><button class="btn btn-outline small-btn" data-areg="' + esc(s.sessionId) + '">रजिस्टर</button></td>' +
       '</tr>';
     }).join('');
 
@@ -2649,7 +2676,7 @@
       '</div>' +
 
       '<h3 class="section-title">सत्र (Sessions) और उपस्थिति रजिस्टर</h3>' +
-      '<div class="card table-card"><table class="records"><thead><tr><th>सत्र ID</th><th>तिथि</th><th>मॉड्यूल</th><th>विषय</th><th>शिक्षक</th><th>समूह</th><th>स्थिति</th><th>उपस्थिति</th><th>कार्य</th></tr></thead><tbody>' +
+      '<div class="card table-card"><table class="records"><thead><tr><th>सत्र ID</th><th>तिथि</th><th>मॉड्यूल</th><th>विषय</th><th>शिक्षक</th><th>समूह</th><th>स्थिति</th><th>उपस्थिति</th><th class="action-col">कार्य</th></tr></thead><tbody>' +
       (sessionRows || '<tr><td colspan="9">कोई सत्र नहीं</td></tr>') + '</tbody></table></div>' +
 
       '<h3 class="section-title">अधूरे उपस्थिति रजिस्टर (Incomplete)</h3>' +
@@ -2767,7 +2794,7 @@
         '<td>' + A.formatDate(p.createdAt) + '</td>' +
         '<td>' + ms + ' माइलस्टोन</td>' +
         '<td>' + (p.active === false ? '<span class="chip off">निष्क्रिय</span>' : '<span class="chip on">सक्रिय</span>') + '</td>' +
-        '<td class="row-actions tight">' +
+        '<td class="row-actions tight action-col">' +
           '<button class="btn btn-outline small-btn" data-view="' + esc(p.id) + '">देखें</button>' +
           '<button class="btn btn-ghost small-btn" data-del="' + esc(p.id) + '">हटाएँ</button>' +
         '</td>' +
@@ -2783,7 +2810,7 @@
         (all.length
           ? '<table class="records" id="recordsTable"><thead><tr>' +
             '<th></th><th>नाम और सपना</th><th>कक्षा</th><th>स्कूल</th><th>जन्मतिथि / उम्र</th>' +
-            '<th>पहचान स्थिति</th><th>बनाई गई</th><th>प्रगति</th><th>स्थिति</th><th>कार्य</th>' +
+            '<th>पहचान स्थिति</th><th>बनाई गई</th><th>प्रगति</th><th>स्थिति</th><th class="action-col">कार्य</th>' +
             '</tr></thead><tbody>' + rows + '</tbody></table>'
           : '<div class="empty-state"><div class="empty-icon">' + IC('mascotWave') + '</div>' +
             '<p class="muted">अभी कोई बच्चा पंजीकृत नहीं है। ऐप में जाकर पहली प्रोफ़ाइल बनाएँ।</p></div>') +
@@ -3266,7 +3293,7 @@
           'मुख्य व्यवस्थापक पासवर्ड भी यहीं से बदलें।</p>' +
         '<div class="card table-card" style="margin:10px 0">' +
           ((global.App.data.admins || []).length
-            ? '<table class="records"><thead><tr><th>नाम</th><th>उपयोगकर्ता नाम</th><th>कार्य</th></tr></thead><tbody>' +
+            ? '<table class="records"><thead><tr><th>नाम</th><th>उपयोगकर्ता नाम</th><th class="action-col">कार्य</th></tr></thead><tbody>' +
               (global.App.data.admins || []).map(function (acc) {
                 return '<tr><td>' + esc(acc.name) + '</td><td>@' + esc(acc.username) + '</td>' +
                   '<td><button class="btn btn-ghost small-btn" data-adel="' + esc(acc.id) + '">हटाएँ</button></td></tr>';

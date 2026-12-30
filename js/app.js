@@ -512,16 +512,22 @@
   }
 
   /* स्थायी छात्र ID (Permanent Student ID) — पंजीकरण पर बनती है, कभी नहीं बदलती
-     प्रारूप: UJ-YY-NNNN (जैसे UJ-26-0001) */
+     प्रारूप: UJ-YY-NNNN (जैसे UJ-26-0001)
+     v1.13 सुधार: क्रम गणना में प्रोफ़ाइलों के साथ जारी प्रमाणपत्र-रजिस्टर के
+     छात्र ID भी गिने जाते हैं — हटाई गई परीक्षण प्रोफ़ाइल का ID दोबारा किसी
+     नए बच्चे को नहीं मिल सकता (स्थायी ID की गारंटी) */
   function nextStudentId() {
     var maxSeq = 0;
-    (data.profiles || []).forEach(function (p) {
-      var m = /^UJ-(\d{2})-(\d{4})$/.exec(p.studentId || '');
+    function consider(sid) {
+      var m = /^UJ-(\d{2})-(\d{4})$/.exec(sid || '');
       if (m) {
         var seq = parseInt(m[2], 10);
         if (seq > maxSeq) maxSeq = seq;
       }
-    });
+    }
+    (data.profiles || []).forEach(function (p) { consider(p.studentId); });
+    (data.certificates || []).forEach(function (c) { consider(c.studentId); });
+    (data.attendance || []).forEach(function (a) { consider(a.studentId); });
     var yy = String(new Date().getFullYear()).slice(-2);
     var num = String(maxSeq + 1);
     while (num.length < 4) num = '0' + num;
@@ -1297,6 +1303,20 @@
       if (parentName.length < 2) return toast('कृपया अभिभावक का नाम लिखें।', 'err');
       if (!relationship) return toast('कृपया बच्चे से संबंध चुनें।', 'err');
       if (!parentOk) return toast('अभिभावक की सहमति ज़रूरी है।', 'err');
+
+      /* v1.13 सुधार: दुर्घटनावश दोहरा पंजीकरण रोकें — वही नाम + जन्मतिथि + स्कूल
+         पहले से मौजूद हो तो नया पंजीकरण नहीं बनता (समान नाम वाले अलग बच्चे
+         इससे अवरुद्ध नहीं होते, क्योंकि जन्मतिथि और स्कूल भी मेल खाने चाहिए) */
+      var dup = (data.profiles || []).filter(function (x) {
+        return x.active !== false &&
+          String(x.name || '').trim() === name &&
+          String(x.dob || '') === dob &&
+          String(x.school || '').trim() === school;
+      })[0];
+      if (isNew && dup) {
+        return toast('इसी नाम, जन्मतिथि और स्कूल की प्रोफ़ाइल पहले से है (छात्र ID: ' +
+          (dup.studentId || '—') + ')। दोहरा पंजीकरण नहीं बनाया गया।', 'err');
+      }
 
       if (!photoOk) photoData = null;
 

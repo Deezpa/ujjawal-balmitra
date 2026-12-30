@@ -103,7 +103,9 @@
   }
 
   /* ---------- नामांकन / पात्रता ---------- */
-  /* नियम: केंद्र मेल खाए, सत्र-तिथि नामांकन-तिथि के बाद हो */
+  /* नियम: केंद्र मेल खाए, सत्र-तिथि नामांकन-तिथि के बाद हो,
+     और सत्र में कक्षा/समूह निर्धारित हो तो बच्चा उसी कक्षा/समूह का हो
+     (v1.13 सुधार: Phase 3 Section 4 — सही बच्चे ही रजिस्टर में आएँ) */
   function childEligible(child, session) {
     if (!child || !session) return false;
     if (session.centreId && child.centreId && session.centreId !== child.centreId) return false;
@@ -112,6 +114,12 @@
       var e = ymd(enrol);
       if (session.date < e) return false;
     }
+    /* कक्षा/समूह: सत्र में निर्धारित हो तो केवल वही बच्चे; खाली = सभी */
+    var grp = String(session.className || '').trim();
+    if (grp) {
+      var cg = String(child.className || '').trim();
+      if (cg !== grp) return false;
+    }
     return true;
   }
 
@@ -119,6 +127,18 @@
     return (store.profiles || []).filter(function (p) {
       return p.active !== false && childEligible(p, session);
     });
+  }
+
+  /* ऐतिहासिक संरक्षण: जिस सत्र में उपस्थिति रिकॉर्ड पहले से मौजूद है,
+     वह गणना में बना रहे — पुरानी उपस्थिति कभी न बदले (v1.13) */
+  function hasAttendanceRecord(store, sessionId, child) {
+    return !!findAttendance(store, sessionId, child.studentId || child.id);
+  }
+
+  /* गणना हेतु पात्रता: वर्तमान नियम या पहले से दर्ज उपस्थिति */
+  function eligibleForCounting(child, session, store) {
+    if (childEligible(child, session)) return true;
+    return hasAttendanceRecord(store, session.sessionId, child);
   }
 
   /* ---------- उपस्थिति ---------- */
@@ -191,7 +211,7 @@
     filter = filter || {};
     var sessions = (store.classSessions || []).filter(function (s) {
       if (s.status !== 'CONDUCTED') return false;
-      if (!childEligible(child, s)) return false;
+      if (!eligibleForCounting(child, s, store)) return false;
       if (filter.from && s.date < filter.from) return false;
       if (filter.to && s.date > filter.to) return false;
       if (filter.moduleId && s.moduleId !== filter.moduleId) return false;
@@ -234,7 +254,7 @@
       var session = null;
       (store.classSessions || []).forEach(function (s) { if (s.sessionId === a.sessionId) session = s; });
       if (!session || session.status !== 'CONDUCTED') return false;
-      if (!childEligible(child, session)) return false;
+      if (!eligibleForCounting(child, session, store)) return false;
       if (filter && filter.from && session.date < filter.from) return false;
       if (filter && filter.to && session.date > filter.to) return false;
       return true;
@@ -332,6 +352,8 @@
     updateSession: updateSession,
     childEligible: childEligible,
     eligibleChildren: eligibleChildren,
+    eligibleForCounting: eligibleForCounting,
+    hasAttendanceRecord: hasAttendanceRecord,
     findAttendance: findAttendance,
     markAttendance: markAttendance,
     correctAttendance: correctAttendance,
